@@ -1,0 +1,749 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted server-verified admin role marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "TeamDirectoryMember": {
+      "title": "TeamDirectoryMember",
+      "description": "Non-PII team member directory entry visible to approved team members.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "avatarInitials": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "quotePrefix": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "isAdmin": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "workspaceId", "name", "role", "approved", "isAdmin", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private user PII record isolated to owner or admin only.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "quotePrefix": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "lastLogin": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "name", "createdAt", "updatedAt"]
+    },
+    "TeamInvite": {
+      "title": "TeamInvite",
+      "description": "Admin-managed pre-approval entry keyed by normalized email token so invited team members activate automatically on registration.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "quotePrefix": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "role", "approved", "createdAt", "updatedAt"]
+    },
+    "CompanySettingsDoc": {
+      "title": "CompanySettingsDoc",
+      "description": "Shared company letterhead, pricing defaults, contract defaults, UAE holidays, and sequential counters.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "logoText": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 100000
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "trn": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "tax": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "quotePrefix": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "overheadPct": {
+          "type": "number"
+        },
+        "markupPct": {
+          "type": "number"
+        },
+        "completionTerms": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "paymentTerms": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "defaultNotes": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "defaultTerms": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "authorizedSignatoryName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "authorizedSignatoryTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "bankDetails": {
+          "type": "object"
+        },
+        "emailAlerts": {
+          "type": "object"
+        },
+        "contractDefaults": {
+          "type": "object"
+        },
+        "uaePublicHolidays": {
+          "type": "array"
+        },
+        "nextQuote": {
+          "type": "number"
+        },
+        "nextCustomer": {
+          "type": "number"
+        },
+        "nextContract": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "name", "phone", "email", "address", "tax", "currency", "overheadPct", "markupPct", "nextQuote", "nextCustomer", "nextContract", "updatedAt"]
+    },
+    "CustomerDoc": {
+      "title": "CustomerDoc",
+      "description": "Shared company customer directory record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "number"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "trn": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "emiratesId": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "name", "address", "createdAt", "updatedAt"]
+    },
+    "ProductDoc": {
+      "title": "ProductDoc",
+      "description": "Online Material & Product Library catalog item.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "desc": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "price": {
+          "type": "number"
+        },
+        "tax": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "code", "desc", "category", "unit", "price", "tax", "createdAt", "updatedAt"]
+    },
+    "QuotationDoc": {
+      "title": "QuotationDoc",
+      "description": "Quotation record with immutable quoteNo and ownerUid; photos linked via photo:// references.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "quoteNo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "customerId": {
+          "type": "number"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "project": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "validUntil": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "salesPerson": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 10000
+        },
+        "paymentTerms": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "completionTerms": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "terms": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "templatePhotoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "templatePhotoCaption": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "scopes": {
+          "type": "array"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "vatPct": {
+          "type": "number"
+        },
+        "vatAmount": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Draft", "Sent", "Approved", "Rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "ownerEmail", "quoteNo", "customerId", "project", "address", "date", "validUntil", "salesPerson", "currency", "notes", "scopes", "subtotal", "vatPct", "vatAmount", "total", "status", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "DocumentSuiteDoc": {
+      "title": "DocumentSuiteDoc",
+      "description": "Project Document Suite (Contract, Sample Confirmations, VOs, Finish Certificates, Progression Reports) with photo:// links.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "linkedQuotationId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "linkedQuotationIds": {
+          "type": "array"
+        },
+        "projectTitle": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "contract": {
+          "type": "object"
+        },
+        "sampleConfirmations": {
+          "type": "array"
+        },
+        "variationOrders": {
+          "type": "array"
+        },
+        "finishCertificates": {
+          "type": "array"
+        },
+        "progressionReports": {
+          "type": "array"
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "ownerEmail", "projectTitle", "createdBy", "createdAt", "updatedAt", "contract", "sampleConfirmations", "variationOrders", "finishCertificates", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "PhotoAssetDoc": {
+      "title": "PhotoAssetDoc",
+      "description": "Separated compressed photo document so quotations and suites never exceed Firestore 1 MB document limits.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 900000
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "dataUrl", "createdAt", "updatedAt"]
+    },
+    "UserDraftDoc": {
+      "title": "UserDraftDoc",
+      "description": "Private per-user in-progress quotation draft synced across the user's own devices.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "draft": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "updatedAt"]
+    },
+    "PrintLogDoc": {
+      "title": "PrintLogDoc",
+      "description": "Immutable print and PDF download audit entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "quoteNo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "project": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "printedByUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "printedByUserName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "printedByUserEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["print", "pdf_download"]
+        },
+        "emailNotificationSent": {
+          "type": "boolean"
+        },
+        "emailNotificationError": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "timestamp", "quoteNo", "customerName", "project", "totalAmount", "currency", "printedByUserId", "printedByUserName", "printedByUserEmail", "actionType", "emailNotificationSent", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin role markers keyed by Firebase Auth UID."
+    },
+    "/teamDirectory/{uid}": {
+      "schema": { "$ref": "#/entities/TeamDirectoryMember" },
+      "description": "Non-PII directory of team members and approval status."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private PII profile per user (readable/writable only by owner or admin)."
+    },
+    "/teamInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeamInvite" },
+      "description": "Admin-managed pre-approval entries keyed by normalized email token."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CompanySettingsDoc" },
+      "description": "Singleton company settings and sequential counters (settingId = company)."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerDoc" },
+      "description": "Shared company customer directory."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductDoc" },
+      "description": "Online Material & Product Library catalog."
+    },
+    "/quotations/{quoteId}": {
+      "schema": { "$ref": "#/entities/QuotationDoc" },
+      "description": "Company quotations; searchable/viewable by approved team, editable only by creator or admin with immutable quoteNo."
+    },
+    "/documentSuites/{suiteId}": {
+      "schema": { "$ref": "#/entities/DocumentSuiteDoc" },
+      "description": "Project Document Suites; searchable/viewable by approved team, editable only by creator or admin."
+    },
+    "/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoAssetDoc" },
+      "description": "Dedicated photo collection storing individual compressed images linked via photo:// IDs."
+    },
+    "/userDrafts/{uid}": {
+      "schema": { "$ref": "#/entities/UserDraftDoc" },
+      "description": "Private per-user active quotation draft."
+    },
+    "/printLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PrintLogDoc" },
+      "description": "Immutable print and PDF export audit logs."
+    }
+  }
+}

@@ -1,4 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  auth,
+  db as firestoreDb,
+  WORKSPACE_ID,
+  OperationType,
+  handleFirestoreError,
+  createStaffAuthAccount,
+  sendStaffPasswordReset,
+} from './firebase';
 import {
   AppDatabase,
   Quotation,
@@ -8,12 +19,10 @@ import {
   UserProfile,
   PrintAuditLog,
   ProjectDocumentSuite,
+  TeamInvite,
 } from './types';
 import {
   loadDatabase,
-  saveDatabase,
-  fetchServerDatabase,
-  saveServerDatabase,
   exportDatabaseBackup,
   sanitizeCompletionTerms,
   sanitizeCompanyPhone,
@@ -28,6 +37,34 @@ import {
   canEditLockedContractTerms,
   getLinkedQuotationIds,
 } from './utils/documentSuite';
+import {
+  hydrateQuotationPhotos,
+  hydrateDocumentSuitePhotos,
+  registerCachedPhoto,
+} from './utils/firestorePhotos';
+import {
+  ensureUserProfileAndApproval,
+  seedInitialCloudDataIfEmpty,
+  saveCompanySettingsToCloud,
+  incrementCloudCounter,
+  saveCustomerToCloud,
+  deleteCustomerFromCloud,
+  saveProductToCloud,
+  deleteProductFromCloud,
+  batchReplaceProductsInCloud,
+  saveQuotationToCloud,
+  deleteQuotationFromCloud,
+  saveDocumentSuiteToCloud,
+  deleteDocumentSuiteFromCloud,
+  saveUserDraftToCloud,
+  savePrintLogToCloud,
+  saveTeamInviteToCloud,
+  deleteTeamInviteFromCloud,
+  updateTeamMemberInCloud,
+  deleteTeamMemberFromCloud,
+  provisionAdminCreatedTeamMember,
+  isBootstrappedAdminEmail,
+} from './utils/firestoreService';
 import { Sidebar, PageId } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ToastContainer, ToastMessage } from './components/Toast';
@@ -51,9 +88,35 @@ import { ProductsView } from './views/ProductsView';
 import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
 import { INITIAL_DATABASE } from './data/seedData';
+import { Loader2 } from 'lucide-react';
 
 export default function App() {
-  const [db, setDb] = useState<AppDatabase>(() => loadDatabase());
+  // Firebase Authentication & Workspace Approval state
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [selfDirectoryDoc, setSelfDirectoryDoc] = useState<UserProfile | null>(null);
+
+  // Cloud Firestore real-time state
+  const [settings, setSettings] = useState<CompanySettings>(INITIAL_DATABASE.settings);
+  const [counters, setCounters] = useState({
+    nextQuote: INITIAL_DATABASE.nextQuote,
+    nextCustomer: INITIAL_DATABASE.nextCustomer,
+    nextContract: INITIAL_DATABASE.nextContract,
+  });
+  const [teamUsers, setTeamUsers] = useState<UserProfile[]>([]);
+  const [adminUserEmails, setAdminUserEmails] = useState<Record<string, string>>({});
+  const [teamInvites, setTeamInvites] = useState<TeamInvite[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>(INITIAL_DATABASE.customers);
+  const [products, setProducts] = useState<Product[]>(INITIAL_DATABASE.library);
+  const [rawQuotes, setRawQuotes] = useState<Quotation[]>([]);
+  const [rawSuites, setRawSuites] = useState<ProjectDocumentSuite[]>([]);
+  const [photoMap, setPhotoMap] = useState<Record<string, string>>({});
+  const [rawDraft, setRawDraft] = useState<Quotation | null>(null);
+  const [printLogs, setPrintLogs] = useState<PrintAuditLog[]>([]);
+  const [cloudHydrated, setCloudHydrated] = useState(false);
+
+  // Navigation & UI state
   const [currentPage, setCurrentPage] = useState<PageId>('new');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() => {
@@ -66,14 +129,11 @@ export default function App() {
   // Modals state
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [customerToEdit, setCustomerToEdit] = useState<Customer | null>(null);
-
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [productToEdit, setProductToEdit] = useState<Product | null>(null);
-
   const [driveModalOpen, setDriveModalOpen] = useState(false);
   const [userModalOpen, setUserModalOpen] = useState(false);
 
-  // In-app non-blocking confirmation dialog state (replaces iframe-blocked native confirm)
   const [confirmModal, setConfirmModal] = useState<{
     isOpen: boolean;
     title: string;
@@ -88,637 +148,979 @@ export default function App() {
     onConfirm: () => {},
   });
 
-  // User Authentication state
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem('quotepro_authenticated_user_id'));
-    } catch {
-      return true;
-    }
-  });
-
-  // Active user profile
-  const currentUser: UserProfile =
-    db.users?.find((u) => u.id === db.currentUserId) ||
-    db.users?.[0] || {
-      id: 'usr_adel',
-      name: 'Adel',
-      role: 'Managing Estimator',
-      email: 'adel.tow.2026@gmail.com',
-      avatarInitials: 'AD',
-      password: 'Adel@2026',
-      isAdmin: true,
-    };
-
-  const handleLoginSuccess = (user: UserProfile) => {
-    try {
-      localStorage.setItem('quotepro_authenticated_user_id', user.id);
-    } catch {}
-    setDb((prev) => ({ ...prev, currentUserId: user.id }));
-    setIsAuthenticated(true);
-    addToast('success', 'Authentication Successful', `Welcome, ${user.name}`);
-  };
-
-  const handleLogout = () => {
-    try {
-      localStorage.removeItem('quotepro_authenticated_user_id');
-    } catch {}
-    setIsAuthenticated(false);
-    addToast('info', 'Logged Out', 'You have been signed out safely.');
-  };
-
-  const handleRecordPrintLog = (log: PrintAuditLog) => {
-    setDb((prev) => ({
-      ...prev,
-      printLogs: [log, ...(prev.printLogs || [])],
-    }));
-  };
-
-  const handleSelectUser = (userId: string) => {
-    setDb((prev) => ({ ...prev, currentUserId: userId }));
-    const target = db.users?.find((u) => u.id === userId);
-    addToast('info', 'Active Estimator Switched', target ? `Switched to ${target.name}` : undefined);
-  };
-
-  const handleSaveUser = (user: UserProfile) => {
-    setDb((prev) => {
-      const usersList = prev.users || [];
-      const idx = usersList.findIndex((u) => u.id === user.id);
-      let nextUsers = [...usersList];
-      if (idx >= 0) {
-        nextUsers[idx] = user;
-      } else {
-        nextUsers.push(user);
-      }
-      return { ...prev, users: nextUsers };
-    });
-    addToast('success', 'User Profile Saved', user.name);
-  };
-
-  const handleDeleteUser = (userId: string) => {
-    if ((db.users || []).length <= 1) {
-      addToast('warning', 'Action Blocked', 'At least one estimator user profile must remain in the system.');
-      return;
-    }
-    const userToDelete = (db.users || []).find((u) => u.id === userId);
-    setConfirmModal({
-      isOpen: true,
-      title: 'Remove Team Member?',
-      message: `Remove "${userToDelete?.name || 'this member'}" from the estimators list?`,
-      confirmText: 'Remove Member',
-      confirmVariant: 'danger',
-      onConfirm: () => {
-        setDb((prev) => {
-          const remaining = (prev.users || []).filter((u) => u.id !== userId);
-          const nextActiveId = prev.currentUserId === userId ? remaining[0].id : prev.currentUserId;
-          return { ...prev, users: remaining, currentUserId: nextActiveId };
-        });
-        addToast('info', 'Estimator Removed', userToDelete?.name);
-      },
-    });
-  };
-
-  // Active quotation in editor
-  const createNewEmptyQuote = (): Quotation => {
-    const today = new Date().toISOString().split('T')[0];
-    const nextMonth = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .split('T')[0];
-    const firstCust = db.customers[0];
-    const quoteNo = generateQuoteNumber(db.nextQuote, new Date().getFullYear(), db.settings.quotePrefix || 'QT');
-    const initialScopes = [
-      createBlankScope(
-        '1. Custom Wood Joinery & Wall Cladding Package',
-        'Supply, fabrication, and installation of custom veneer wall panelling in approved Walnut/Oak finish, matching architectural submittal drawings, acoustic backing, and concealed sub-frame fixings.'
-      ),
-      createBlankScope(
-        '2. Decorative Reception Counter & Feature Joinery',
-        'Supply and installation of bespoke reception counter with solid wood edging, approved laminate sheet finish, internal storage shelving, and cable management ports.'
-      ),
-    ];
-    const initialTotals = calculateQuotationTotals(
-      initialScopes,
-      db.settings.tax,
-      db.settings.overheadPct,
-      db.settings.markupPct
-    );
-
-    return {
-      id: 'q_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
-      quoteNo,
-      customerId: firstCust ? firstCust.id : 1,
-      customerName: firstCust ? firstCust.name : '',
-      project: 'Interior Joinery & Fit-out Package',
-      address: firstCust ? firstCust.address : '',
-      date: today,
-      validUntil: nextMonth,
-      salesPerson: currentUser?.name || 'Adel',
-      currency: db.settings.currency || 'AED',
-      notes: db.settings.defaultNotes || '',
-      paymentTerms:
-        db.settings.paymentTerms ||
-        '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
-      completionTerms:
-        db.settings.completionTerms ||
-        'The timeline will be explained in the contract.',
-      terms: db.settings.defaultTerms || '',
-      scopes: initialScopes,
-      subtotal: initialTotals.subtotal,
-      vatPct: initialTotals.vatPct,
-      vatAmount: initialTotals.vatAmount,
-      total: initialTotals.grandTotal,
-      status: 'Draft',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-  };
-
-  const [activeQuotation, setActiveQuotation] = useState<Quotation>(() => {
-    return db.draft || createNewEmptyQuote();
-  });
-
-  // Print view state
+  // Print & Document Suite preview state
   const [printingQuote, setPrintingQuote] = useState<Quotation | null>(null);
-
-  // Document Suite state
   const [initialActiveSuiteId, setInitialActiveSuiteId] = useState<string | null>(null);
   const [printingSuite, setPrintingSuite] = useState<{
     suite: ProjectDocumentSuite;
     target: PrintableSuiteTarget;
   } | null>(null);
 
-  // Auto-sync with central server across all devices
-  const isServerInitialized = React.useRef(false);
-  const isRemoteSyncRef = React.useRef(false);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const syncFromServer = async () => {
-      const serverDb = await fetchServerDatabase();
-      if (!isMounted) return;
-
-      if (serverDb && serverDb.settings) {
-        setDb((prevLocal) => {
-          // Keep current logged-in user session stable on this device
-          const currentLocalUserId = prevLocal.currentUserId;
-
-          // Merge quotes: combine quotes from server and local state so staff quotes on other devices are never lost
-          const serverQuotes = Array.isArray(serverDb.quotes) ? serverDb.quotes : [];
-          const localQuotes = Array.isArray(prevLocal.quotes) ? prevLocal.quotes : [];
-          const quoteMap = new Map<string, Quotation>();
-
-          // Insert server quotes
-          serverQuotes.forEach((q) => quoteMap.set(q.id, q));
-
-          // Merge local quotes if newer or not yet synchronized to server
-          localQuotes.forEach((lq) => {
-            const sq = quoteMap.get(lq.id);
-            if (!sq) {
-              quoteMap.set(lq.id, lq);
-            } else {
-              const lqTime = new Date(lq.updatedAt || 0).getTime();
-              const sqTime = new Date(sq.updatedAt || 0).getTime();
-              if (lqTime > sqTime) {
-                quoteMap.set(lq.id, lq);
-              }
-            }
-          });
-
-          // Sort descending by date/creation
-          const mergedQuotes = Array.from(quoteMap.values()).sort((a, b) => {
-            const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-            const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-            return tB - tA;
-          });
-
-          // Merge document suites across devices by id & updatedAt
-          const serverSuites = Array.isArray(serverDb.documentSuites) ? serverDb.documentSuites : [];
-          const localSuites = Array.isArray(prevLocal.documentSuites) ? prevLocal.documentSuites : [];
-          const suiteMap = new Map<string, ProjectDocumentSuite>();
-          serverSuites.forEach((s) => suiteMap.set(s.id, s));
-          localSuites.forEach((ls) => {
-            const ss = suiteMap.get(ls.id);
-            if (!ss) {
-              suiteMap.set(ls.id, ls);
-            } else {
-              const lsTime = new Date(ls.updatedAt || 0).getTime();
-              const ssTime = new Date(ss.updatedAt || 0).getTime();
-              if (lsTime > ssTime) {
-                suiteMap.set(ls.id, ls);
-              }
-            }
-          });
-          const mergedSuites = Array.from(suiteMap.values()).sort((a, b) => {
-            const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-            const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-            return tB - tA;
-          });
-
-          // Check if server data actually has any differences before returning a new state object
-          if (isServerInitialized.current) {
-            const sameQuotes =
-              mergedQuotes.length === (prevLocal.quotes?.length || 0) &&
-              (mergedQuotes[0]?.id === prevLocal.quotes?.[0]?.id) &&
-              (mergedQuotes[0]?.updatedAt === prevLocal.quotes?.[0]?.updatedAt);
-            const sameSuites =
-              mergedSuites.length === (prevLocal.documentSuites?.length || 0) &&
-              (mergedSuites[0]?.id === prevLocal.documentSuites?.[0]?.id) &&
-              (mergedSuites[0]?.updatedAt === prevLocal.documentSuites?.[0]?.updatedAt);
-            const sameUsers =
-              (serverDb.users?.length || 0) === (prevLocal.users?.length || 0);
-            const sameLibrary =
-              (serverDb.library?.length || 0) === (prevLocal.library?.length || 0);
-
-            if (sameQuotes && sameSuites && sameUsers && sameLibrary) {
-              return prevLocal; // No changes! Keep same object reference so React does not trigger child re-renders!
-            }
-          }
-
-          const updatedDb = {
-            ...serverDb,
-            settings: {
-              ...serverDb.settings,
-              phone: sanitizeCompanyPhone(serverDb.settings.phone),
-              completionTerms: sanitizeCompletionTerms(serverDb.settings.completionTerms),
-            },
-            quotes: mergedQuotes.map((q) => ({
-              ...q,
-              completionTerms: sanitizeCompletionTerms(q.completionTerms),
-            })),
-            documentSuites: mergedSuites,
-            nextContract: Math.max(serverDb.nextContract || 1, prevLocal.nextContract || 1),
-            currentUserId: currentLocalUserId || serverDb.currentUserId,
-          };
-
-          isRemoteSyncRef.current = true;
-          saveDatabase(updatedDb);
-          isServerInitialized.current = true;
-          return updatedDb;
-        });
-      } else if (!serverDb && !isServerInitialized.current) {
-        // If server is not initialized yet, seed it with the current database
-        saveServerDatabase(db);
-        isServerInitialized.current = true;
-      }
-    };
-
-    // 1. Initial sync
-    syncFromServer();
-
-    // 2. Periodic sync every 5 seconds so quotes from other devices appear in real-time
-    const interval = setInterval(syncFromServer, 5000);
-
-    // 3. Tab focus sync
-    const handleFocus = () => {
-      syncFromServer();
-    };
-    window.addEventListener('focus', handleFocus);
-
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-      window.removeEventListener('focus', handleFocus);
-    };
-  }, []);
-
-  // Save changes to local storage & central server
-  useEffect(() => {
-    saveDatabase(db);
-    if (isRemoteSyncRef.current) {
-      isRemoteSyncRef.current = false;
-      return;
-    }
-    saveServerDatabase(db);
-  }, [db]);
-
-  const addToast = (type: ToastMessage['type'], title: string, message?: string) => {
-    const newToast: ToastMessage = {
-      id: 'toast_' + Math.random().toString(36).substring(2, 9),
-      type,
-      title,
-      message,
-    };
-    setToasts((prev) => [...prev, newToast]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== newToast.id));
-    }, 3200);
-  };
+  const addToast = useCallback(
+    (type: ToastMessage['type'], title: string, message?: string) => {
+      const newToast: ToastMessage = {
+        id: 'toast_' + Math.random().toString(36).substring(2, 9),
+        type,
+        title,
+        message,
+      };
+      setToasts((prev) => [...prev, newToast]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== newToast.id));
+      }, 3200);
+    },
+    []
+  );
 
   const dismissToast = (id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  // Quotation Editor Actions
-  const handleSaveQuotation = (quoteToSave: Quotation) => {
-    setDb((prev) => {
-      const quotes = prev.quotes || [];
-      const existingIndex = quotes.findIndex((q) => q.id === quoteToSave.id);
-      let updatedQuotes = [...quotes];
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (!user) {
+        setSelfDirectoryDoc(null);
+        setCloudHydrated(false);
+      }
+    });
+    return () => unsub();
+  }, []);
 
-      if (existingIndex >= 0) {
-        updatedQuotes[existingIndex] = quoteToSave;
-      } else {
-        updatedQuotes.unshift(quoteToSave);
+  // Ensure /teamDirectory/{uid}, /users/{uid}, and /admins/{uid} exist & listen live to own approval status
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      setSelfDirectoryDoc(null);
+      return;
+    }
+
+    let cancelled = false;
+    let unsubSelf: (() => void) | null = null;
+    setProfileLoading(true);
+
+    (async () => {
+      try {
+        const res = await ensureUserProfileAndApproval(firebaseUser);
+        if (cancelled) return;
+        setSelfDirectoryDoc(res.profile);
+
+        // Live listener on own teamDirectory doc so Admin approval unlocks the app automatically!
+        unsubSelf = onSnapshot(
+          doc(firestoreDb, 'teamDirectory', firebaseUser.uid),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data();
+            setSelfDirectoryDoc({
+              id: firebaseUser.uid,
+              uid: firebaseUser.uid,
+              name: data.name || firebaseUser.displayName || 'Team Member',
+              email: firebaseUser.email || '',
+              role: data.role || 'Project Estimator',
+              avatarInitials: data.avatarInitials || 'U',
+              quotePrefix: data.quotePrefix || '',
+              approved: Boolean(data.approved),
+              isAdmin:
+                Boolean(data.isAdmin) || isBootstrappedAdminEmail(firebaseUser.email),
+            });
+          },
+          (err) => {
+            handleFirestoreError(err, OperationType.GET, `teamDirectory/${firebaseUser.uid}`);
+          }
+        );
+      } catch (err) {
+        console.error('Profile bootstrap failed:', err);
+      } finally {
+        if (!cancelled) setProfileLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unsubSelf) unsubSelf();
+    };
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified]);
+
+  const isAdmin = Boolean(
+    firebaseUser?.emailVerified &&
+      (selfDirectoryDoc?.isAdmin || isBootstrappedAdminEmail(firebaseUser?.email))
+  );
+  const isApproved = Boolean(
+    firebaseUser?.emailVerified && (isAdmin || selfDirectoryDoc?.approved === true)
+  );
+
+  const currentUser: UserProfile = useMemo(() => {
+    if (selfDirectoryDoc) return selfDirectoryDoc;
+    return {
+      id: firebaseUser?.uid || 'guest',
+      uid: firebaseUser?.uid,
+      name: firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'Team Member',
+      email: firebaseUser?.email || '',
+      role: isAdmin ? 'Managing Director' : 'Project Estimator',
+      avatarInitials: 'AD',
+      quotePrefix: isAdmin ? 'AD' : 'QT',
+      isAdmin,
+      approved: isApproved,
+    };
+  }, [selfDirectoryDoc, firebaseUser, isAdmin, isApproved]);
+
+  // Attach Real-Time Cloud Firestore Listeners once user is verified & approved
+  const seededRef = useRef(false);
+
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified || !isApproved) {
+      return;
+    }
+
+    let cancelled = false;
+    const unsubs: Array<() => void> = [];
+
+    const startListeners = async () => {
+      // One-time migration from localStorage into Firestore for Admin on first cloud boot
+      if (isAdmin && !seededRef.current) {
+        seededRef.current = true;
+        try {
+          const localSnapshot = loadDatabase();
+          const didSeed = await seedInitialCloudDataIfEmpty(
+            firebaseUser.uid,
+            firebaseUser.email || '',
+            localSnapshot
+          );
+          if (didSeed && !cancelled) {
+            addToast(
+              'success',
+              'Cloud Database Initialized',
+              'Your company catalog, customers, and documents are now synced in Cloud Firestore.'
+            );
+          }
+        } catch (err) {
+          console.error('Cloud seed check failed:', err);
+        }
       }
 
-      const nextDb = {
-        ...prev,
-        quotes: updatedQuotes,
-        draft: null, // Clear active draft once finalized
-        nextQuote: existingIndex >= 0 ? prev.nextQuote : prev.nextQuote + 1,
+      if (cancelled) return;
+
+      // 1. Company Settings & Counters (settings/company)
+      unsubs.push(
+        onSnapshot(
+          doc(firestoreDb, 'settings', 'company'),
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              setSettings({
+                ...INITIAL_DATABASE.settings,
+                ...data,
+                phone: sanitizeCompanyPhone(data.phone),
+                completionTerms: sanitizeCompletionTerms(data.completionTerms),
+              } as CompanySettings);
+              setCounters({
+                nextQuote: Math.max(1, Number(data.nextQuote) || 1),
+                nextCustomer: Math.max(1, Number(data.nextCustomer) || 1),
+                nextContract: Math.max(1, Number(data.nextContract) || 1),
+              });
+            }
+            setCloudHydrated(true);
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, 'settings/company')
+        )
+      );
+
+      // 2. Team Directory
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, 'teamDirectory'),
+            where('workspaceId', '==', WORKSPACE_ID)
+          ),
+          (snap) => {
+            const list: UserProfile[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                uid: d.id,
+                name: data.name || 'Team Member',
+                email: d.id === firebaseUser.uid ? firebaseUser.email || '' : '',
+                role: data.role || 'Project Estimator',
+                avatarInitials: data.avatarInitials || 'U',
+                quotePrefix: data.quotePrefix || '',
+                approved: Boolean(data.approved),
+                isAdmin: Boolean(data.isAdmin),
+              };
+            });
+            setTeamUsers(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'teamDirectory')
+        )
+      );
+
+      // 3. Pre-Approved Team Invites & Staff Emails (Admin only)
+      if (isAdmin) {
+        unsubs.push(
+          onSnapshot(
+            collection(firestoreDb, 'teamInvites'),
+            (snap) => {
+              const list: TeamInvite[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: d.id,
+                  email: data.email || '',
+                  name: data.name || '',
+                  role: data.role || 'Project Estimator',
+                  quotePrefix: data.quotePrefix || '',
+                  approved: Boolean(data.approved),
+                };
+              });
+              setTeamInvites(list);
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'teamInvites')
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            collection(firestoreDb, 'users'),
+            (snap) => {
+              const map: Record<string, string> = {};
+              snap.docs.forEach((d) => {
+                const data = d.data();
+                if (typeof data.email === 'string') {
+                  map[d.id] = data.email;
+                }
+              });
+              setAdminUserEmails(map);
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          )
+        );
+      }
+
+      // 4. Customers Directory
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, 'customers'),
+            where('workspaceId', '==', WORKSPACE_ID)
+          ),
+          (snap) => {
+            const list: Customer[] = snap.docs
+              .map((d) => {
+                const data = d.data();
+                return {
+                  id: Number(data.id) || 1,
+                  name: data.name || '',
+                  email: data.email || '',
+                  phone: data.phone || '',
+                  address: data.address || '',
+                  trn: data.trn || '',
+                  emiratesId: data.emiratesId || '',
+                  notes: data.notes || '',
+                  ownerUid: data.ownerUid,
+                };
+              })
+              .sort((a, b) => a.id - b.id);
+            setCustomers(list.length > 0 ? list : INITIAL_DATABASE.customers);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
+        )
+      );
+
+      // 5. Online Material & Product Library
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, 'products'),
+            where('workspaceId', '==', WORKSPACE_ID)
+          ),
+          (snap) => {
+            const list: Product[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                code: data.code || '',
+                desc: data.desc || '',
+                category: data.category || 'General',
+                unit: data.unit || 'pcs',
+                price: Number(data.price) || 0,
+                tax: Number(data.tax) || 0,
+                notes: data.notes || '',
+                ownerUid: data.ownerUid,
+              };
+            });
+            setProducts(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'products')
+        )
+      );
+
+      // 6. Separated Photos Folder (/photos/{photoId})
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, 'photos'),
+            where('workspaceId', '==', WORKSPACE_ID)
+          ),
+          (snap) => {
+            const nextMap: Record<string, string> = {};
+            snap.docs.forEach((d) => {
+              const data = d.data();
+              if (typeof data.dataUrl === 'string' && data.dataUrl.length > 0) {
+                nextMap[d.id] = data.dataUrl;
+                registerCachedPhoto(d.id, data.dataUrl);
+              }
+            });
+            setPhotoMap(nextMap);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'photos')
+        )
+      );
+
+      // 7. Quotations (Real-Time across all team devices)
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, 'quotations'),
+            where('workspaceId', '==', WORKSPACE_ID)
+          ),
+          (snap) => {
+            const list: Quotation[] = snap.docs
+              .map((d) => {
+                const data = d.data();
+                return {
+                  ...data,
+                  id: d.id,
+                  completionTerms: sanitizeCompletionTerms(data.completionTerms),
+                } as Quotation;
+              })
+              .sort((a, b) => {
+                const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+                const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+                return tA - tB;
+              });
+            setRawQuotes(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'quotations')
+        )
+      );
+
+      // 8. Project Document Suites (Real-Time across all team devices)
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, 'documentSuites'),
+            where('workspaceId', '==', WORKSPACE_ID)
+          ),
+          (snap) => {
+            const list: ProjectDocumentSuite[] = snap.docs
+              .map((d) => ({ ...d.data(), id: d.id } as ProjectDocumentSuite))
+              .sort((a, b) => {
+                const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+                const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+                return tB - tA;
+              });
+            setRawSuites(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'documentSuites')
+        )
+      );
+
+      // 9. Per-User Draft (userDrafts/{uid})
+      unsubs.push(
+        onSnapshot(
+          doc(firestoreDb, 'userDrafts', firebaseUser.uid),
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              setRawDraft((data.draft as Quotation) || null);
+            } else {
+              setRawDraft(null);
+            }
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `userDrafts/${firebaseUser.uid}`)
+        )
+      );
+
+      // 10. Print Audit Logs
+      const printLogsQuery = isAdmin
+        ? query(collection(firestoreDb, 'printLogs'), where('workspaceId', '==', WORKSPACE_ID))
+        : query(collection(firestoreDb, 'printLogs'), where('ownerUid', '==', firebaseUser.uid));
+
+      unsubs.push(
+        onSnapshot(
+          printLogsQuery,
+          (snap) => {
+            const list: PrintAuditLog[] = snap.docs
+              .map((d) => ({ ...d.data(), id: d.id } as PrintAuditLog))
+              .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+            setPrintLogs(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'printLogs')
+        )
+      );
+    };
+
+    void startListeners();
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((fn) => fn());
+    };
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, isApproved, isAdmin, addToast]);
+
+  // Hydrate photo:// references back into displayable data URLs from /photos/{photoId}
+  const quotes = useMemo(
+    () => rawQuotes.map((q) => hydrateQuotationPhotos(q, photoMap)),
+    [rawQuotes, photoMap]
+  );
+
+  const documentSuites = useMemo(
+    () => rawSuites.map((s) => hydrateDocumentSuitePhotos(s, photoMap)),
+    [rawSuites, photoMap]
+  );
+
+  const draft = useMemo(
+    () => (rawDraft ? hydrateQuotationPhotos(rawDraft, photoMap) : null),
+    [rawDraft, photoMap]
+  );
+
+  // Build personal quotation number reflecting the logged-in user
+  const resolvePersonalPrefix = useCallback(() => {
+    const personal = (currentUser.quotePrefix || '').trim();
+    if (personal) return personal;
+    return settings.quotePrefix || 'QT';
+  }, [currentUser.quotePrefix, settings.quotePrefix]);
+
+  const createNewEmptyQuote = useCallback(
+    (seqOverride?: number): Quotation => {
+      const today = new Date().toISOString().split('T')[0];
+      const nextMonth = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .split('T')[0];
+      const firstCust = customers[0];
+      const seq = seqOverride ?? counters.nextQuote;
+      const quoteNo = generateQuoteNumber(seq, new Date().getFullYear(), resolvePersonalPrefix());
+      const initialScopes = [
+        createBlankScope(
+          '1. Custom Wood Joinery & Wall Cladding Package',
+          'Supply, fabrication, and installation of custom veneer wall panelling in approved Walnut/Oak finish, matching architectural submittal drawings, acoustic backing, and concealed sub-frame fixings.'
+        ),
+        createBlankScope(
+          '2. Decorative Reception Counter & Feature Joinery',
+          'Supply and installation of bespoke reception counter with solid wood edging, approved laminate sheet finish, internal storage shelving, and cable management ports.'
+        ),
+      ];
+      const initialTotals = calculateQuotationTotals(
+        initialScopes,
+        settings.tax,
+        settings.overheadPct,
+        settings.markupPct
+      );
+
+      return {
+        id: 'q_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
+        ownerUid: firebaseUser?.uid || currentUser.id,
+        ownerEmail: firebaseUser?.email || currentUser.email,
+        quoteNo,
+        customerId: firstCust ? firstCust.id : 1,
+        customerName: firstCust ? firstCust.name : '',
+        project: 'Interior Joinery & Fit-out Package',
+        address: firstCust ? firstCust.address : '',
+        date: today,
+        validUntil: nextMonth,
+        salesPerson: currentUser.name || 'Team Member',
+        currency: settings.currency || 'AED',
+        notes: settings.defaultNotes || '',
+        paymentTerms:
+          settings.paymentTerms ||
+          '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+        completionTerms:
+          settings.completionTerms || 'The timeline will be explained in the contract.',
+        terms: settings.defaultTerms || '',
+        scopes: initialScopes,
+        subtotal: initialTotals.subtotal,
+        vatPct: initialTotals.vatPct,
+        vatAmount: initialTotals.vatAmount,
+        total: initialTotals.grandTotal,
+        status: 'Draft',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    [customers, counters.nextQuote, resolvePersonalPrefix, settings, firebaseUser, currentUser]
+  );
+
+  // Active quotation open in the Editor
+  const [activeQuotation, setActiveQuotation] = useState<Quotation>(() => createNewEmptyQuote(1));
+  const editorInitializedRef = useRef(false);
+
+  // Once cloud settings/quotes finish initial load, initialize activeQuotation with correct sequence & user prefix
+  useEffect(() => {
+    if (!cloudHydrated || !isApproved) return;
+    if (!editorInitializedRef.current) {
+      editorInitializedRef.current = true;
+      if (draft) {
+        setActiveQuotation(draft);
+      } else {
+        setActiveQuotation(createNewEmptyQuote());
+      }
+    }
+  }, [cloudHydrated, isApproved, draft, createNewEmptyQuote]);
+
+  // Keep activeQuotation synchronized with live Firestore updates (e.g. from another device or photo hydration)
+  const liveActiveQuotation = useMemo(() => {
+    const fromCloud = quotes.find((q) => q.id === activeQuotation.id);
+    if (!fromCloud) return hydrateQuotationPhotos(activeQuotation, photoMap);
+    return fromCloud;
+  }, [quotes, activeQuotation, photoMap]);
+
+  const isActiveQuoteReadOnly = Boolean(
+    !isAdmin &&
+      liveActiveQuotation.ownerUid &&
+      firebaseUser?.uid &&
+      liveActiveQuotation.ownerUid !== firebaseUser.uid
+  );
+
+  // =========================================================================
+  // CLOUD FIRESTORE MUTATION HANDLERS (Auto-Save in Background)
+  // =========================================================================
+
+  // Automatic background quotation save
+  const knownSavedQuoteIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    knownSavedQuoteIdsRef.current = new Set(rawQuotes.map((q) => q.id));
+  }, [rawQuotes]);
+
+  const handleAutoSaveQuotation = useCallback(
+    async (quoteToSave: Quotation) => {
+      if (!firebaseUser || !isApproved) return;
+
+      // Enforce View-Only on teammates' quotations for non-admins
+      if (
+        !isAdmin &&
+        quoteToSave.ownerUid &&
+        quoteToSave.ownerUid !== firebaseUser.uid
+      ) {
+        return;
+      }
+
+      const isBrandNew = !knownSavedQuoteIdsRef.current.has(quoteToSave.id);
+      const stamped: Quotation = {
+        ...quoteToSave,
+        ownerUid: quoteToSave.ownerUid || firebaseUser.uid,
+        ownerEmail: quoteToSave.ownerEmail || firebaseUser.email || '',
+        salesPerson: quoteToSave.salesPerson || currentUser.name,
       };
 
-      saveDatabase(nextDb);
-      saveServerDatabase(nextDb); // Instant push to server so Admin immediately receives it
+      setActiveQuotation(stamped);
 
-      return nextDb;
-    });
-
-    addToast(
-      'success',
-      'Quotation Saved Successfully',
-      `${quoteToSave.quoteNo} is synchronized and stored in your quotations directory.`
-    );
-  };
-
-  const handleSaveDraft = (quoteDraft: Quotation) => {
-    setDb((prev) => ({
-      ...prev,
-      draft: quoteDraft,
-    }));
-    addToast('info', 'Draft Saved', 'Your progress is stored in local storage.');
-  };
+      try {
+        await saveQuotationToCloud(
+          stamped,
+          firebaseUser.uid,
+          firebaseUser.email || '',
+          isAdmin
+        );
+        if (isBrandNew) {
+          knownSavedQuoteIdsRef.current.add(stamped.id);
+          await incrementCloudCounter('nextQuote', counters.nextQuote + 1);
+        }
+      } catch (err) {
+        console.error('Auto-save quotation failed:', err);
+        addToast('error', 'Sync Error', 'Could not save quotation changes to cloud.');
+      }
+    },
+    [firebaseUser, isApproved, isAdmin, currentUser.name, counters.nextQuote, addToast]
+  );
 
   const handleResetQuotation = () => {
-    setConfirmModal({
-      isOpen: true,
-      title: 'Start New Quotation?',
-      message: 'Any unsaved edits to the active quotation will be discarded.',
-      confirmText: 'Start New',
-      confirmVariant: 'warning',
-      onConfirm: () => {
-        const newQ = createNewEmptyQuote();
-        setActiveQuotation(newQ);
-        setDb((prev) => ({ ...prev, draft: null }));
-        addToast('info', 'New Quotation Initialized');
-      },
-    });
+    const newQ = createNewEmptyQuote();
+    setActiveQuotation(newQ);
+    if (firebaseUser) {
+      void saveUserDraftToCloud(firebaseUser.uid, null).catch(() => {});
+    }
+    setCurrentPage('new');
+    addToast('info', 'New Quotation Ready', newQ.quoteNo);
   };
 
   const handleOpenQuoteInEditor = (quote: Quotation) => {
     setActiveQuotation(quote);
     setCurrentPage('new');
-    addToast('info', 'Quotation Loaded', `Editing ${quote.quoteNo}`);
   };
 
-  const handleDuplicateQuote = (quote: Quotation) => {
+  const handleDuplicateQuote = async (quote: Quotation) => {
+    if (!firebaseUser) return;
+    const newQuoteNo = generateQuoteNumber(
+      counters.nextQuote,
+      new Date().getFullYear(),
+      resolvePersonalPrefix()
+    );
+    const nowIso = new Date().toISOString();
     const duplicated: Quotation = {
       ...quote,
       id: 'q_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
-      quoteNo: generateQuoteNumber(db.nextQuote, new Date().getFullYear(), db.settings.quotePrefix || 'QT'),
-      date: new Date().toISOString().split('T')[0],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      ownerUid: firebaseUser.uid,
+      ownerEmail: firebaseUser.email || '',
+      salesPerson: currentUser.name,
+      quoteNo: newQuoteNo,
+      date: nowIso.split('T')[0],
+      status: 'Draft',
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
     setActiveQuotation(duplicated);
-    setDb((prev) => ({
-      ...prev,
-      nextQuote: prev.nextQuote + 1,
-    }));
     setCurrentPage('new');
-    addToast('success', 'Quotation Duplicated', `Created new draft ${duplicated.quoteNo}`);
+    try {
+      await saveQuotationToCloud(duplicated, firebaseUser.uid, firebaseUser.email || '', isAdmin);
+      knownSavedQuoteIdsRef.current.add(duplicated.id);
+      await incrementCloudCounter('nextQuote', counters.nextQuote + 1);
+      addToast('success', 'Quotation Duplicated', `Created ${newQuoteNo} under your account.`);
+    } catch (err) {
+      console.error('Duplicate quote failed:', err);
+      addToast('error', 'Duplicate Failed', 'Could not create duplicate quotation in cloud.');
+    }
   };
 
   const handleDeleteQuote = (id: string) => {
-    const target = db.quotes.find((q) => q.id === id);
+    const target = quotes.find((q) => q.id === id);
+    if (!isAdmin && target?.ownerUid && target.ownerUid !== firebaseUser?.uid) {
+      addToast('warning', 'View-Only', 'Only the creator or administrator can delete this quotation.');
+      return;
+    }
     setConfirmModal({
       isOpen: true,
       title: 'Delete Quotation?',
       message: `Are you sure you want to delete ${target?.quoteNo || 'this quotation'}? This action cannot be undone.`,
       confirmText: 'Delete Quotation',
       confirmVariant: 'danger',
-      onConfirm: () => {
-        setDb((prev) => ({
-          ...prev,
-          quotes: prev.quotes.filter((q) => q.id !== id),
-        }));
-        addToast('info', 'Quotation Deleted', target?.quoteNo);
+      onConfirm: async () => {
+        try {
+          await deleteQuotationFromCloud(id);
+          if (activeQuotation.id === id) {
+            setActiveQuotation(createNewEmptyQuote());
+          }
+          addToast('info', 'Quotation Deleted', target?.quoteNo);
+        } catch (err) {
+          console.error('Delete quote failed:', err);
+          addToast('error', 'Delete Failed', 'Could not delete quotation.');
+        }
       },
     });
   };
 
   // Customer Management
-  const handleSaveCustomer = (customerData: Omit<Customer, 'id'>, editId?: number) => {
-    if (editId) {
-      setDb((prev) => ({
-        ...prev,
-        customers: prev.customers.map((c) => (c.id === editId ? { ...customerData, id: editId } : c)),
-      }));
-      addToast('success', 'Customer Updated', customerData.name);
-    } else {
-      const newId = db.nextCustomer;
-      setDb((prev) => ({
-        ...prev,
-        customers: [...prev.customers, { ...customerData, id: newId }],
-        nextCustomer: prev.nextCustomer + 1,
-      }));
-      addToast('success', 'Customer Added', customerData.name);
+  const handleSaveCustomer = async (customerData: Omit<Customer, 'id'>, editId?: number) => {
+    if (!firebaseUser) return;
+    try {
+      if (editId) {
+        await saveCustomerToCloud({ ...customerData, id: editId }, firebaseUser.uid, false);
+        addToast('success', 'Customer Updated', customerData.name);
+      } else {
+        const newId = Math.max(
+          counters.nextCustomer,
+          ...customers.map((c) => c.id + 1),
+          1
+        );
+        await saveCustomerToCloud({ ...customerData, id: newId }, firebaseUser.uid, true);
+        await incrementCloudCounter('nextCustomer', newId + 1);
+        addToast('success', 'Customer Added', customerData.name);
+      }
+    } catch (err) {
+      console.error('Save customer failed:', err);
+      addToast('error', 'Save Failed', 'Could not save customer to cloud.');
     }
   };
 
   const handleDeleteCustomer = (id: number) => {
-    if (db.customers.length <= 1) {
+    if (customers.length <= 1) {
       addToast('warning', 'Action Blocked', 'You must keep at least one customer in your directory.');
       return;
     }
-    const cust = db.customers.find((c) => c.id === id);
+    const cust = customers.find((c) => c.id === id);
+    if (!isAdmin && cust?.ownerUid && cust.ownerUid !== firebaseUser?.uid) {
+      addToast('warning', 'Protected Record', 'Only the creator or administrator can delete this customer.');
+      return;
+    }
     setConfirmModal({
       isOpen: true,
       title: 'Delete Customer?',
       message: `Remove "${cust?.name || 'this customer'}" from your directory?`,
       confirmText: 'Delete Customer',
       confirmVariant: 'danger',
-      onConfirm: () => {
-        setDb((prev) => ({
-          ...prev,
-          customers: prev.customers.filter((c) => c.id !== id),
-        }));
-        addToast('info', 'Customer Deleted', cust?.name);
+      onConfirm: async () => {
+        try {
+          await deleteCustomerFromCloud(id);
+          addToast('info', 'Customer Deleted', cust?.name);
+        } catch (err) {
+          console.error('Delete customer failed:', err);
+          addToast('error', 'Delete Failed', 'Could not delete customer.');
+        }
       },
     });
   };
 
-  // Product Library Management
-  const handleSaveProduct = (productData: Omit<Product, 'id'>, editId?: string) => {
-    if (editId) {
-      setDb((prev) => ({
-        ...prev,
-        library: prev.library.map((p) => (p.id === editId ? { ...productData, id: editId } : p)),
-      }));
-      addToast('success', 'Product Updated in Library', productData.desc);
-    } else {
-      const newProduct: Product = {
-        ...productData,
-        id: 'p_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
-      };
-      setDb((prev) => ({
-        ...prev,
-        library: [...prev.library, newProduct],
-      }));
-      addToast('success', 'Product Added to Library', productData.desc);
+  // Online Material & Product Library
+  const handleSaveProduct = async (productData: Omit<Product, 'id'>, editId?: string) => {
+    if (!firebaseUser) return;
+    try {
+      if (editId) {
+        const existing = products.find((p) => p.id === editId);
+        if (!isAdmin && existing?.ownerUid && existing.ownerUid !== firebaseUser.uid) {
+          addToast('warning', 'Protected Item', 'Only the creator or administrator can edit this library item.');
+          return;
+        }
+        await saveProductToCloud({ ...productData, id: editId }, firebaseUser.uid, false);
+        addToast('success', 'Product Updated', productData.desc);
+      } else {
+        const newProduct: Product = {
+          ...productData,
+          id: 'p_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
+        };
+        await saveProductToCloud(newProduct, firebaseUser.uid, true);
+        addToast('success', 'Product Added to Online Library', productData.desc);
+      }
+    } catch (err) {
+      console.error('Save product failed:', err);
+      addToast('error', 'Save Failed', 'Could not save product to cloud.');
     }
   };
 
   const handleDeleteProduct = (id: string) => {
-    const prod = db.library.find((p) => p.id === id);
+    const prod = products.find((p) => p.id === id);
+    if (!isAdmin && prod?.ownerUid && prod.ownerUid !== firebaseUser?.uid) {
+      addToast('warning', 'Protected Item', 'Only the creator or administrator can delete this product.');
+      return;
+    }
     setConfirmModal({
       isOpen: true,
       title: 'Delete Product?',
-      message: `Remove "${prod?.desc || 'this item'}" from your product library?`,
+      message: `Remove "${prod?.desc || 'this item'}" from your online product library?`,
       confirmText: 'Delete Product',
       confirmVariant: 'danger',
-      onConfirm: () => {
-        setDb((prev) => ({
-          ...prev,
-          library: prev.library.filter((p) => p.id !== id),
-        }));
-        addToast('info', 'Product Removed from Library', prod?.desc);
+      onConfirm: async () => {
+        try {
+          await deleteProductFromCloud(id);
+          addToast('info', 'Product Removed', prod?.desc);
+        } catch (err) {
+          console.error('Delete product failed:', err);
+          addToast('error', 'Delete Failed', 'Could not remove product.');
+        }
       },
     });
   };
 
-  const handleImportGoogleDriveProducts = (importedProducts: Product[], mode: 'replace' | 'merge') => {
-    if (mode === 'replace') {
-      setDb((prev) => ({
-        ...prev,
-        library: importedProducts,
-      }));
-      addToast(
-        'success',
-        'Product Library Replaced',
-        `Imported ${importedProducts.length} items from Google Drive.`
-      );
-    } else {
-      // Merge by matching item code or description
-      setDb((prev) => {
-        const existing = [...prev.library];
-        importedProducts.forEach((newProd) => {
-          const matchIdx = existing.findIndex(
+  const handleImportGoogleDriveProducts = async (
+    importedProducts: Product[],
+    mode: 'replace' | 'merge'
+  ) => {
+    if (!firebaseUser) return;
+    try {
+      if (mode === 'replace') {
+        if (!isAdmin) {
+          addToast('warning', 'Admin Only', 'Only the administrator can replace the entire library.');
+          return;
+        }
+        await batchReplaceProductsInCloud(
+          importedProducts,
+          products.map((p) => p.id),
+          firebaseUser.uid,
+          'replace'
+        );
+        addToast(
+          'success',
+          'Online Product Library Replaced',
+          `Synced ${importedProducts.length} items to Cloud Firestore.`
+        );
+      } else {
+        const mergedToWrite: Product[] = importedProducts.map((newProd) => {
+          const match = products.find(
             (p) =>
               (p.code && newProd.code && p.code.toLowerCase() === newProd.code.toLowerCase()) ||
               p.desc.toLowerCase() === newProd.desc.toLowerCase()
           );
-          if (matchIdx >= 0) {
-            existing[matchIdx] = { ...existing[matchIdx], ...newProd, id: existing[matchIdx].id };
-          } else {
-            existing.push(newProd);
-          }
+          return match ? { ...match, ...newProd, id: match.id } : newProd;
         });
-        return {
-          ...prev,
-          library: existing,
-        };
-      });
-      addToast(
-        'success',
-        'Google Drive Sync Completed',
-        `Updated and synced ${importedProducts.length} items from Google Sheet.`
-      );
+        await batchReplaceProductsInCloud(mergedToWrite, [], firebaseUser.uid, 'merge');
+        addToast(
+          'success',
+          'Google Sheet Synced Online',
+          `Updated ${mergedToWrite.length} items across all team devices.`
+        );
+      }
+    } catch (err) {
+      console.error('Google Drive product sync failed:', err);
+      addToast('error', 'Sync Failed', 'Could not update online product library.');
     }
   };
 
-  // Settings
-  const handleSaveSettings = (newSettings: CompanySettings) => {
-    setDb((prev) => ({
-      ...prev,
-      settings: newSettings,
-    }));
-    addToast('success', 'Settings Saved', 'Letterhead and defaults updated.');
+  // Company Settings (Admin only)
+  const handleSaveSettings = async (newSettings: CompanySettings) => {
+    if (!isAdmin) {
+      addToast('warning', 'Admin Only', 'Only the administrator can modify company settings.');
+      return;
+    }
+    try {
+      await saveCompanySettingsToCloud(newSettings, counters);
+      addToast('success', 'Settings Saved', 'Updated across all devices in real time.');
+    } catch (err) {
+      console.error('Save settings failed:', err);
+      addToast('error', 'Save Failed', 'Could not update company settings.');
+    }
   };
 
   const handleResetAllData = () => {
+    if (!isAdmin || !firebaseUser) return;
     setConfirmModal({
       isOpen: true,
-      title: 'Reset All Data to Defaults?',
-      message: 'This will reset all sample products, customers, and quotations to fresh factory defaults. Any custom entries will be replaced.',
-      confirmText: 'Reset Everything',
+      title: 'Reset Settings & Library to Defaults?',
+      message:
+        'This will restore factory default company settings and sample products in Cloud Firestore.',
+      confirmText: 'Restore Defaults',
       confirmVariant: 'danger',
-      onConfirm: () => {
-        setDb(INITIAL_DATABASE);
-        setActiveQuotation(createNewEmptyQuote());
-        addToast('info', 'All Data Reset to Initial Factory Defaults');
+      onConfirm: async () => {
+        try {
+          await saveCompanySettingsToCloud(INITIAL_DATABASE.settings, counters);
+          await batchReplaceProductsInCloud(
+            INITIAL_DATABASE.library,
+            products.map((p) => p.id),
+            firebaseUser.uid,
+            'replace'
+          );
+          addToast('info', 'Factory Defaults Restored');
+        } catch (err) {
+          console.error('Reset failed:', err);
+          addToast('error', 'Reset Failed', 'Could not restore defaults.');
+        }
       },
     });
   };
 
-  // Document Suite Management
-  const handleSaveDocumentSuite = (suiteToSave: ProjectDocumentSuite, isNew?: boolean) => {
-    setDb((prev) => {
-      const existingList = prev.documentSuites || [];
-      const idx = existingList.findIndex((s) => s.id === suiteToSave.id);
-      const updatedSuites = [...existingList];
-      if (idx >= 0) {
-        updatedSuites[idx] = suiteToSave;
-      } else {
-        updatedSuites.unshift(suiteToSave);
+  // Document Suite Management (Debounced auto-save for rapid edits, immediate for creation)
+  const suiteSaveTimerRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const [optimisticSuites, setOptimisticSuites] = useState<Record<string, ProjectDocumentSuite>>({});
+
+  // Clear optimistic override once Firestore snapshot echoes back matching/newer updatedAt
+  useEffect(() => {
+    setOptimisticSuites((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const [id, opt] of Object.entries(next) as Array<[string, ProjectDocumentSuite]>) {
+        const remote = documentSuites.find((s) => s.id === id);
+        if (remote && (remote.updatedAt || '') >= (opt.updatedAt || '')) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [documentSuites]);
+
+  const displayedSuites = useMemo(() => {
+    const map = new Map<string, ProjectDocumentSuite>();
+    documentSuites.forEach((s) => map.set(s.id, s));
+    (Object.values(optimisticSuites) as ProjectDocumentSuite[]).forEach((s) => map.set(s.id, s));
+    return Array.from(map.values()).sort((a, b) => {
+      const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+      const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+      return tB - tA;
+    });
+  }, [documentSuites, optimisticSuites]);
+
+  const handleSaveDocumentSuite = useCallback(
+    (suiteToSave: ProjectDocumentSuite, isNew?: boolean) => {
+      if (!firebaseUser || !isApproved) return;
+      if (
+        !isAdmin &&
+        !isNew &&
+        suiteToSave.ownerUid &&
+        suiteToSave.ownerUid !== firebaseUser.uid
+      ) {
+        return;
       }
 
-      const nextDb: AppDatabase = {
-        ...prev,
-        documentSuites: updatedSuites,
-        nextContract: isNew || idx < 0 ? (prev.nextContract || 1) + 1 : prev.nextContract || 1,
+      const stamped: ProjectDocumentSuite = {
+        ...suiteToSave,
+        ownerUid: suiteToSave.ownerUid || firebaseUser.uid,
+        ownerEmail: suiteToSave.ownerEmail || firebaseUser.email || '',
+        createdBy: suiteToSave.createdBy || currentUser.name,
       };
-      saveDatabase(nextDb);
-      saveServerDatabase(nextDb);
-      return nextDb;
-    });
 
-    if (isNew) {
-      addToast('success', 'Document Suite Created', suiteToSave.contract.contractNo);
-    }
-  };
+      setOptimisticSuites((prev) => ({ ...prev, [stamped.id]: stamped }));
+
+      const persist = async () => {
+        try {
+          await saveDocumentSuiteToCloud(
+            stamped,
+            firebaseUser.uid,
+            firebaseUser.email || '',
+            isAdmin
+          );
+          if (isNew) {
+            await incrementCloudCounter('nextContract', counters.nextContract + 1);
+          }
+        } catch (err) {
+          console.error('Save document suite failed:', err);
+          addToast('error', 'Sync Error', 'Could not save document suite to cloud.');
+        }
+      };
+
+      if (isNew) {
+        addToast('success', 'Document Suite Created', stamped.contract.contractNo);
+        void persist();
+      } else {
+        if (suiteSaveTimerRef.current[stamped.id]) {
+          clearTimeout(suiteSaveTimerRef.current[stamped.id]);
+        }
+        suiteSaveTimerRef.current[stamped.id] = setTimeout(() => {
+          void persist();
+        }, 700);
+      }
+    },
+    [firebaseUser, isApproved, isAdmin, currentUser.name, counters.nextContract, addToast]
+  );
 
   const handleDeleteDocumentSuite = (suiteId: string) => {
-    const target = (db.documentSuites || []).find((s) => s.id === suiteId);
+    const target = displayedSuites.find((s) => s.id === suiteId);
+    if (!isAdmin && target?.ownerUid && target.ownerUid !== firebaseUser?.uid) {
+      addToast('warning', 'View-Only', 'Only the creator or administrator can delete this suite.');
+      return;
+    }
     setConfirmModal({
       isOpen: true,
       title: 'Delete Project Document Suite?',
       message: `Remove "${target?.projectTitle || target?.contract.contractNo || 'this project suite'}" including all its Sample Confirmations, VOs, Finish Certificates, and Progress Reports?`,
       confirmText: 'Delete Suite',
       confirmVariant: 'danger',
-      onConfirm: () => {
-        setDb((prev) => {
-          const nextDb: AppDatabase = {
-            ...prev,
-            documentSuites: (prev.documentSuites || []).filter((s) => s.id !== suiteId),
-          };
-          saveDatabase(nextDb);
-          saveServerDatabase(nextDb);
-          return nextDb;
-        });
-        addToast('info', 'Document Suite Deleted', target?.contract.contractNo);
+      onConfirm: async () => {
+        try {
+          await deleteDocumentSuiteFromCloud(suiteId);
+          setOptimisticSuites((prev) => {
+            const next = { ...prev };
+            delete next[suiteId];
+            return next;
+          });
+          addToast('info', 'Document Suite Deleted', target?.contract.contractNo);
+        } catch (err) {
+          console.error('Delete suite failed:', err);
+          addToast('error', 'Delete Failed', 'Could not delete document suite.');
+        }
       },
     });
   };
 
   const handleOpenOrCreateSuiteFromQuote = (quote: Quotation) => {
-    const existing = (db.documentSuites || []).find((s) =>
-      getLinkedQuotationIds(s).includes(quote.id)
-    );
+    const existing = displayedSuites.find((s) => getLinkedQuotationIds(s).includes(quote.id));
     if (existing) {
       setInitialActiveSuiteId(existing.id);
       setCurrentPage('documents');
-      addToast('info', 'Opened Linked Document Suite', existing.contract.contractNo);
       return;
     }
 
-    const cust = db.customers.find((c) => c.id === quote.customerId);
+    const cust = customers.find((c) => c.id === quote.customerId);
     const created = createDocumentSuiteFromQuotation(
       quote,
       cust,
-      db.settings,
-      db.nextContract || 1,
+      settings,
+      counters.nextContract,
       currentUser
     );
     handleSaveDocumentSuite(created, true);
@@ -726,38 +1128,234 @@ export default function App() {
     setCurrentPage('documents');
   };
 
-  const handlePrintDocumentSuite = (
-    suite: ProjectDocumentSuite,
-    target: PrintableSuiteTarget
-  ) => {
-    setPrintingSuite({ suite, target });
+  // Team Management Handlers
+  const handleSaveUser = async (user: UserProfile) => {
+    if (!firebaseUser) return;
+    try {
+      if (isAdmin) {
+        await updateTeamMemberInCloud(user.id, {
+          name: user.name,
+          role: user.role,
+          avatarInitials: user.avatarInitials,
+          quotePrefix: user.quotePrefix,
+          approved: user.approved,
+        });
+      } else if (user.id === firebaseUser.uid) {
+        await updateTeamMemberInCloud(user.id, {
+          name: user.name,
+          role: user.role,
+          avatarInitials: user.avatarInitials,
+        });
+      }
+      addToast('success', 'Team Profile Updated', user.name);
+    } catch (err) {
+      console.error('Update team member failed:', err);
+      addToast('error', 'Update Failed', 'Could not update team member profile.');
+    }
   };
 
-  // Trigger Print
-  const handlePrintQuote = (quote: Quotation) => {
-    setPrintingQuote(quote);
+  const handleDeleteUser = (userId: string) => {
+    if (!isAdmin) return;
+    const userToDelete = teamUsers.find((u) => u.id === userId);
+    setConfirmModal({
+      isOpen: true,
+      title: 'Remove Team Member?',
+      message: `Remove "${userToDelete?.name || 'this member'}" from workspace access?`,
+      confirmText: 'Remove Member',
+      confirmVariant: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteTeamMemberFromCloud(userId);
+          addToast('info', 'Team Member Removed', userToDelete?.name);
+        } catch (err) {
+          console.error('Remove team member failed:', err);
+          addToast('error', 'Remove Failed', 'Could not remove team member.');
+        }
+      },
+    });
   };
 
-  const closePrintModal = () => {
-    setPrintingQuote(null);
+  const handleCreateStaffAccount = async (params: {
+    email: string;
+    password: string;
+    name: string;
+    role: string;
+    quotePrefix: string;
+  }) => {
+    if (!isAdmin) return;
+    try {
+      const created = await createStaffAuthAccount(params.email, params.password, params.name);
+      await provisionAdminCreatedTeamMember({
+        uid: created.uid,
+        email: created.email,
+        name: params.name,
+        role: params.role,
+        quotePrefix: params.quotePrefix,
+      });
+      addToast('success', 'Staff Account Created', `${params.name} (${created.email})`);
+    } catch (err: any) {
+      const code = err?.code;
+      let msg = err?.message || 'Could not create staff account.';
+      if (code === 'auth/email-already-in-use') {
+        msg = 'An account with this email already exists. Use Reset Password instead.';
+      } else if (code === 'auth/weak-password') {
+        msg = 'Password must be at least 6 characters.';
+      } else if (code === 'auth/invalid-email') {
+        msg = 'Invalid email address format.';
+      } else if (code === 'auth/operation-not-allowed') {
+        msg = 'Enable Email/Password sign-in in Firebase Console first.';
+      }
+      addToast('error', 'Staff Creation Failed', msg);
+      throw new Error(msg);
+    }
   };
 
-  const targetCustomerForPrint = printingQuote
-    ? db.customers.find((c) => c.id === printingQuote.customerId)
-    : undefined;
+  const handleSendPasswordReset = async (email: string) => {
+    if (!isAdmin || !email) return;
+    try {
+      await sendStaffPasswordReset(email);
+      addToast('success', 'Password Reset Sent', `Reset link emailed to ${email}.`);
+    } catch (err: any) {
+      console.error('Password reset failed:', err);
+      addToast('error', 'Reset Failed', err?.message || 'Could not send reset email.');
+    }
+  };
 
-  if (!isAuthenticated) {
+  const handleSaveInvite = async (invite: Omit<TeamInvite, 'id'>) => {
+    if (!isAdmin) return;
+    try {
+      await saveTeamInviteToCloud(invite);
+      addToast('success', 'Staff Pre-Approved', `${invite.email} (Prefix: ${invite.quotePrefix})`);
+    } catch (err) {
+      console.error('Save invite failed:', err);
+      addToast('error', 'Invite Failed', 'Could not save staff pre-approval.');
+    }
+  };
+
+  const handleDeleteInvite = async (inviteId: string) => {
+    if (!isAdmin) return;
+    try {
+      await deleteTeamInviteFromCloud(inviteId);
+      addToast('info', 'Pre-Approval Removed');
+    } catch (err) {
+      console.error('Delete invite failed:', err);
+    }
+  };
+
+  const handleRecordPrintLog = async (log: PrintAuditLog) => {
+    if (!firebaseUser) return;
+    try {
+      await savePrintLogToCloud(log, firebaseUser.uid);
+    } catch (err) {
+      console.error('Save print log failed:', err);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      editorInitializedRef.current = false;
+      addToast('info', 'Signed Out', 'You have been signed out safely.');
+    } catch (err) {
+      console.error('Sign out error:', err);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    const refreshed = auth.currentUser;
+    if (refreshed.emailVerified) {
+      setFirebaseUser({ ...refreshed } as User);
+    }
+  };
+
+  // Backup Snapshot Object for Reports export
+  const fullDatabaseSnapshot: AppDatabase = useMemo(
+    () => ({
+      settings,
+      customers,
+      library: products,
+      quotes,
+      documentSuites: displayedSuites,
+      draft,
+      nextQuote: counters.nextQuote,
+      nextCustomer: counters.nextCustomer,
+      nextContract: counters.nextContract,
+      users: teamUsers,
+      currentUserId: currentUser.id,
+      printLogs,
+    }),
+    [
+      settings,
+      customers,
+      products,
+      quotes,
+      displayedSuites,
+      draft,
+      counters,
+      teamUsers,
+      currentUser.id,
+      printLogs,
+    ]
+  );
+
+  // Loading Splash while Firebase Auth checks session
+  if (!authReady || (firebaseUser && firebaseUser.emailVerified && profileLoading)) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <Loader2 className="w-8 h-8 text-blue-400 animate-spin mx-auto" />
+          <p className="text-xs font-semibold text-slate-300 tracking-wide">
+            Connecting to DocuSuit Cloud...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate 1: Not signed in
+  if (!firebaseUser) {
+    return (
+      <>
+        <LoginScreen settings={settings} />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  // Gate 2: Email not yet verified
+  if (!firebaseUser.emailVerified) {
     return (
       <>
         <LoginScreen
-          users={db.users || []}
-          settings={db.settings}
-          onLoginSuccess={handleLoginSuccess}
+          settings={settings}
+          pendingUser={firebaseUser}
+          needsEmailVerification
+          onRefreshVerification={handleRefreshVerification}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );
   }
+
+  // Gate 3: Awaiting Administrator Approval
+  if (!isApproved) {
+    return (
+      <>
+        <LoginScreen
+          settings={settings}
+          pendingUser={firebaseUser}
+          needsAdminApproval
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  const targetCustomerForPrint = printingQuote
+    ? customers.find((c) => c.id === printingQuote.customerId)
+    : undefined;
 
   return (
     <>
@@ -767,260 +1365,299 @@ export default function App() {
           printingQuote || printingSuite ? 'no-print' : ''
         }`}
       >
-      {/* Sidebar Navigation */}
-      <Sidebar
-        currentPage={currentPage}
-        onNavigate={(page) => setCurrentPage(page)}
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
-        draftCount={db.draft ? 1 : 0}
-        quotesCount={db.quotes.length}
-        documentSuitesCount={(db.documentSuites || []).length}
-        productsCount={db.library.length}
-        customersCount={db.customers.length}
-        logoUrl={db.settings.logoUrl}
-        currentUser={currentUser}
-        onOpenUserModal={() => setUserModalOpen(true)}
-      />
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        <Header
+        {/* Sidebar Navigation */}
+        <Sidebar
           currentPage={currentPage}
-          onNewQuotation={() => {
-            setActiveQuotation(createNewEmptyQuote());
-            setCurrentPage('new');
-          }}
-          onOpenLibraryModal={() => {
-            setProductToEdit(null);
-            setProductModalOpen(true);
-          }}
-          isSidebarOpen={isSidebarOpen}
-          onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
+          onNavigate={(page) => setCurrentPage(page)}
+          isOpen={isSidebarOpen}
+          onClose={() => setIsSidebarOpen(false)}
+          draftCount={draft ? 1 : 0}
+          quotesCount={quotes.length}
+          documentSuitesCount={displayedSuites.length}
+          productsCount={products.length}
+          customersCount={customers.length}
+          logoUrl={settings.logoUrl}
           currentUser={currentUser}
           onOpenUserModal={() => setUserModalOpen(true)}
         />
 
-        <main className="flex-1 pb-16">
-          {currentPage === 'dashboard' && (
-            <DashboardView
-              quotes={db.quotes}
-              customers={db.customers}
-              products={db.library}
-              draft={db.draft}
-              currency={db.settings.currency}
-              onNewQuotation={() => {
-                setActiveQuotation(createNewEmptyQuote());
-                setCurrentPage('new');
-              }}
-              onOpenQuote={handleOpenQuoteInEditor}
-              onDeleteQuote={handleDeleteQuote}
-              onPrintQuote={handlePrintQuote}
-              onNavigateToDraft={() => {
-                if (db.draft) {
-                  setActiveQuotation(db.draft);
-                  setCurrentPage('new');
+        {/* Main Content Area */}
+        <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+          <Header
+            currentPage={currentPage}
+            onNewQuotation={handleResetQuotation}
+            onOpenLibraryModal={() => {
+              setProductToEdit(null);
+              setProductModalOpen(true);
+            }}
+            isSidebarOpen={isSidebarOpen}
+            onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
+            currentUser={currentUser}
+            onOpenUserModal={() => setUserModalOpen(true)}
+          />
+
+          <main className="flex-1 pb-16">
+            {currentPage === 'dashboard' && (
+              <DashboardView
+                quotes={quotes}
+                customers={customers}
+                products={products}
+                draft={draft}
+                currency={settings.currency}
+                currentUser={currentUser}
+                isAdmin={isAdmin}
+                onNewQuotation={handleResetQuotation}
+                onOpenQuote={handleOpenQuoteInEditor}
+                onDeleteQuote={handleDeleteQuote}
+                onPrintQuote={(q) => setPrintingQuote(q)}
+                onNavigateToDraft={() => {
+                  if (draft) {
+                    setActiveQuotation(draft);
+                    setCurrentPage('new');
+                  }
+                }}
+              />
+            )}
+
+            {currentPage === 'new' && (
+              <QuotationEditorView
+                initialQuotation={liveActiveQuotation}
+                customers={customers}
+                products={products}
+                settings={settings}
+                users={teamUsers}
+                currentUserId={currentUser.id}
+                isAdmin={isAdmin}
+                isReadOnly={isActiveQuoteReadOnly}
+                onOpenUserModal={() => setUserModalOpen(true)}
+                onAutoSaveQuotation={handleAutoSaveQuotation}
+                onDuplicateQuote={handleDuplicateQuote}
+                onReset={handleResetQuotation}
+                onOpenCustomerModal={() => {
+                  setCustomerToEdit(null);
+                  setCustomerModalOpen(true);
+                }}
+                onOpenProductModal={() => {
+                  setProductToEdit(null);
+                  setProductModalOpen(true);
+                }}
+                onPrintQuote={(q) => setPrintingQuote(q)}
+              />
+            )}
+
+            {currentPage === 'quotations' && (
+              <QuotationsListView
+                quotes={quotes}
+                customers={customers}
+                currentUser={currentUser}
+                isAdmin={isAdmin}
+                linkedQuoteIds={
+                  new Set(displayedSuites.flatMap((s) => getLinkedQuotationIds(s)))
                 }
-              }}
-            />
-          )}
+                onNewQuotation={handleResetQuotation}
+                onOpenQuote={handleOpenQuoteInEditor}
+                onDuplicateQuote={handleDuplicateQuote}
+                onDeleteQuote={handleDeleteQuote}
+                onPrintQuote={(q) => setPrintingQuote(q)}
+                onCreateDocumentSuite={handleOpenOrCreateSuiteFromQuote}
+              />
+            )}
 
-          {currentPage === 'new' && (
-            <QuotationEditorView
-              initialQuotation={activeQuotation}
-              customers={db.customers}
-              products={db.library}
-              settings={db.settings}
-              users={db.users}
-              currentUserId={db.currentUserId}
-              onOpenUserModal={() => setUserModalOpen(true)}
-              onSaveQuotation={handleSaveQuotation}
-              onSaveDraft={handleSaveDraft}
-              onReset={handleResetQuotation}
-              onOpenCustomerModal={() => {
-                setCustomerToEdit(null);
-                setCustomerModalOpen(true);
-              }}
-              onOpenProductModal={() => {
-                setProductToEdit(null);
-                setProductModalOpen(true);
-              }}
-              onPrintQuote={handlePrintQuote}
-            />
-          )}
+            {currentPage === 'documents' && (
+              <DocumentSuiteView
+                suites={displayedSuites}
+                quotes={quotes}
+                customers={customers}
+                settings={settings}
+                currentUser={currentUser}
+                nextContractSeq={counters.nextContract}
+                initialActiveSuiteId={initialActiveSuiteId}
+                onClearInitialSuite={() => setInitialActiveSuiteId(null)}
+                onSaveSuite={handleSaveDocumentSuite}
+                onDeleteSuite={handleDeleteDocumentSuite}
+                onPrintDocument={(suite, target) => setPrintingSuite({ suite, target })}
+              />
+            )}
 
-          {currentPage === 'quotations' && (
-            <QuotationsListView
-              quotes={db.quotes}
-              customers={db.customers}
-              linkedQuoteIds={
-                new Set(
-                  (db.documentSuites || []).flatMap((s) => getLinkedQuotationIds(s))
-                )
-              }
-              onNewQuotation={() => {
-                setActiveQuotation(createNewEmptyQuote());
-                setCurrentPage('new');
-              }}
-              onOpenQuote={handleOpenQuoteInEditor}
-              onDuplicateQuote={handleDuplicateQuote}
-              onDeleteQuote={handleDeleteQuote}
-              onPrintQuote={handlePrintQuote}
-              onCreateDocumentSuite={handleOpenOrCreateSuiteFromQuote}
-            />
-          )}
+            {currentPage === 'customers' && (
+              <CustomersView
+                customers={customers}
+                quotes={quotes}
+                onAddCustomer={() => {
+                  setCustomerToEdit(null);
+                  setCustomerModalOpen(true);
+                }}
+                onEditCustomer={(cust) => {
+                  setCustomerToEdit(cust);
+                  setCustomerModalOpen(true);
+                }}
+                onDeleteCustomer={handleDeleteCustomer}
+              />
+            )}
 
-          {currentPage === 'documents' && (
-            <DocumentSuiteView
-              suites={db.documentSuites || []}
-              quotes={db.quotes}
-              customers={db.customers}
-              settings={db.settings}
-              currentUser={currentUser}
-              nextContractSeq={db.nextContract || 1}
-              initialActiveSuiteId={initialActiveSuiteId}
-              onClearInitialSuite={() => setInitialActiveSuiteId(null)}
-              onSaveSuite={handleSaveDocumentSuite}
-              onDeleteSuite={handleDeleteDocumentSuite}
-              onPrintDocument={handlePrintDocumentSuite}
-            />
-          )}
+            {currentPage === 'products' && (
+              <ProductsView
+                products={products}
+                currency={settings.currency}
+                onAddProduct={() => {
+                  setProductToEdit(null);
+                  setProductModalOpen(true);
+                }}
+                onEditProduct={(prod) => {
+                  setProductToEdit(prod);
+                  setProductModalOpen(true);
+                }}
+                onDeleteProduct={handleDeleteProduct}
+                onOpenGoogleDriveSync={() => setDriveModalOpen(true)}
+              />
+            )}
 
-          {currentPage === 'customers' && (
-            <CustomersView
-              customers={db.customers}
-              quotes={db.quotes}
-              onAddCustomer={() => {
-                setCustomerToEdit(null);
-                setCustomerModalOpen(true);
-              }}
-              onEditCustomer={(cust) => {
-                setCustomerToEdit(cust);
-                setCustomerModalOpen(true);
-              }}
-              onDeleteCustomer={handleDeleteCustomer}
-            />
-          )}
+            {currentPage === 'reports' && (
+              <ReportsView
+                quotes={quotes}
+                customers={customers}
+                products={products}
+                currency={settings.currency}
+                onExportBackup={() => exportDatabaseBackup(fullDatabaseSnapshot)}
+                onImportBackup={async (imported) => {
+                  if (!isAdmin || !firebaseUser) {
+                    addToast('warning', 'Admin Only', 'Only the administrator can restore cloud backups.');
+                    return;
+                  }
+                  try {
+                    if (imported.settings) {
+                      await saveCompanySettingsToCloud(imported.settings, {
+                        nextQuote: Math.max(counters.nextQuote, imported.nextQuote || 1),
+                        nextCustomer: Math.max(counters.nextCustomer, imported.nextCustomer || 1),
+                        nextContract: Math.max(counters.nextContract, imported.nextContract || 1),
+                      });
+                    }
+                    for (const c of imported.customers || []) {
+                      await saveCustomerToCloud(c, firebaseUser.uid, false);
+                    }
+                    if (Array.isArray(imported.library) && imported.library.length > 0) {
+                      await batchReplaceProductsInCloud(
+                        imported.library,
+                        [],
+                        firebaseUser.uid,
+                        'merge'
+                      );
+                    }
+                    for (const q of imported.quotes || []) {
+                      await saveQuotationToCloud(q, firebaseUser.uid, firebaseUser.email || '', true);
+                    }
+                    for (const s of imported.documentSuites || []) {
+                      await saveDocumentSuiteToCloud(s, firebaseUser.uid, firebaseUser.email || '', true);
+                    }
+                    addToast('success', 'Cloud Backup Restored', 'All records synced to Firestore.');
+                  } catch (err) {
+                    console.error('Backup restore failed:', err);
+                    addToast('error', 'Restore Failed', 'Could not restore all backup records.');
+                  }
+                }}
+              />
+            )}
 
-          {currentPage === 'products' && (
-            <ProductsView
-              products={db.library}
-              currency={db.settings.currency}
-              onAddProduct={() => {
-                setProductToEdit(null);
-                setProductModalOpen(true);
-              }}
-              onEditProduct={(prod) => {
-                setProductToEdit(prod);
-                setProductModalOpen(true);
-              }}
-              onDeleteProduct={handleDeleteProduct}
-              onOpenGoogleDriveSync={() => setDriveModalOpen(true)}
-            />
-          )}
+            {currentPage === 'settings' && (
+              <SettingsView
+                settings={settings}
+                canEditContractLocks={canEditLockedContractTerms(currentUser)}
+                onSaveSettings={handleSaveSettings}
+                onResetAllData={handleResetAllData}
+                onOpenUserModal={() => setUserModalOpen(true)}
+              />
+            )}
+          </main>
+        </div>
 
-          {currentPage === 'reports' && (
-            <ReportsView
-              quotes={db.quotes}
-              customers={db.customers}
-              products={db.library}
-              currency={db.settings.currency}
-              onExportBackup={() => exportDatabaseBackup(db)}
-              onImportBackup={(imported) => {
-                setDb(imported);
-                addToast('success', 'Database Restored from Backup');
-              }}
-            />
-          )}
+        {/* Customer Modal */}
+        <CustomerModal
+          isOpen={customerModalOpen}
+          onClose={() => setCustomerModalOpen(false)}
+          onSave={handleSaveCustomer}
+          customerToEdit={customerToEdit}
+        />
 
-          {currentPage === 'settings' && (
-            <SettingsView
-              settings={db.settings}
-              canEditContractLocks={canEditLockedContractTerms(currentUser)}
-              onSaveSettings={handleSaveSettings}
-              onResetAllData={handleResetAllData}
-              onOpenUserModal={() => setUserModalOpen(true)}
-            />
-          )}
-        </main>
+        {/* Product Modal */}
+        <ProductModal
+          isOpen={productModalOpen}
+          onClose={() => setProductModalOpen(false)}
+          onSave={handleSaveProduct}
+          productToEdit={productToEdit}
+          currency={settings.currency}
+        />
+
+        {/* Google Drive & Sheets Sync Modal */}
+        <GoogleDriveSyncModal
+          isOpen={driveModalOpen}
+          onClose={() => setDriveModalOpen(false)}
+          onImportProducts={handleImportGoogleDriveProducts}
+          currentProductCount={products.length}
+        />
+
+        {/* User / Team Access & Approvals Modal */}
+        <UserModal
+          isOpen={userModalOpen}
+          onClose={() => setUserModalOpen(false)}
+          users={
+            isAdmin
+              ? teamUsers.map((u) => ({
+                  ...u,
+                  email: u.email || adminUserEmails[u.id] || '',
+                }))
+              : teamUsers
+          }
+          teamInvites={teamInvites}
+          currentUserId={currentUser.id}
+          isAdmin={isAdmin}
+          settings={settings}
+          printLogs={printLogs}
+          onSaveUser={handleSaveUser}
+          onDeleteUser={handleDeleteUser}
+          onCreateStaffAccount={handleCreateStaffAccount}
+          onSendPasswordReset={handleSendPasswordReset}
+          onSaveInvite={handleSaveInvite}
+          onDeleteInvite={handleDeleteInvite}
+          onSaveSettings={handleSaveSettings}
+          onLogout={handleLogout}
+        />
       </div>
 
-      {/* Customer Modal */}
-      <CustomerModal
-        isOpen={customerModalOpen}
-        onClose={() => setCustomerModalOpen(false)}
-        onSave={handleSaveCustomer}
-        customerToEdit={customerToEdit}
+      {/* Print / PDF Fullscreen Modal Overlay */}
+      {printingQuote && (
+        <PrintPreviewModal
+          quotation={printingQuote}
+          customer={targetCustomerForPrint}
+          settings={settings}
+          currentUser={currentUser}
+          onRecordPrintLog={handleRecordPrintLog}
+          onClose={() => setPrintingQuote(null)}
+        />
+      )}
+
+      {/* Document Suite Print / PDF Fullscreen Modal Overlay */}
+      {printingSuite && (
+        <DocumentSuitePrintModal
+          suite={printingSuite.suite}
+          target={printingSuite.target}
+          settings={settings}
+          onClose={() => setPrintingSuite(null)}
+        />
+      )}
+
+      {/* Global In-App Confirmation Modal */}
+      <ConfirmModal
+        isOpen={confirmModal.isOpen}
+        title={confirmModal.title}
+        message={confirmModal.message}
+        confirmText={confirmModal.confirmText}
+        confirmVariant={confirmModal.confirmVariant}
+        onConfirm={confirmModal.onConfirm}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
       />
 
-      {/* Product Modal */}
-      <ProductModal
-        isOpen={productModalOpen}
-        onClose={() => setProductModalOpen(false)}
-        onSave={handleSaveProduct}
-        productToEdit={productToEdit}
-        currency={db.settings.currency}
-      />
-
-      {/* Google Drive & Sheets Sync Modal */}
-      <GoogleDriveSyncModal
-        isOpen={driveModalOpen}
-        onClose={() => setDriveModalOpen(false)}
-        onImportProducts={handleImportGoogleDriveProducts}
-        currentProductCount={db.library.length}
-      />
-
-      {/* User / Estimator Team Management Modal */}
-      <UserModal
-        isOpen={userModalOpen}
-        onClose={() => setUserModalOpen(false)}
-        users={db.users || []}
-        currentUserId={db.currentUserId || 'u-1'}
-        settings={db.settings}
-        printLogs={db.printLogs || []}
-        onSelectUser={handleSelectUser}
-        onSaveUser={handleSaveUser}
-        onDeleteUser={handleDeleteUser}
-        onSaveSettings={handleSaveSettings}
-        onLogout={handleLogout}
-      />
-    </div>
-
-    {/* Print / PDF Fullscreen Modal Overlay - rendered as sibling outside #app-root-shell */}
-    {printingQuote && (
-      <PrintPreviewModal
-        quotation={printingQuote}
-        customer={targetCustomerForPrint}
-        settings={db.settings}
-        currentUser={currentUser}
-        onRecordPrintLog={handleRecordPrintLog}
-        onClose={closePrintModal}
-      />
-    )}
-
-    {/* Document Suite Print / PDF Fullscreen Modal Overlay */}
-    {printingSuite && (
-      <DocumentSuitePrintModal
-        suite={printingSuite.suite}
-        target={printingSuite.target}
-        settings={db.settings}
-        onClose={() => setPrintingSuite(null)}
-      />
-    )}
-
-    {/* Global In-App Confirmation Modal */}
-    <ConfirmModal
-      isOpen={confirmModal.isOpen}
-      title={confirmModal.title}
-      message={confirmModal.message}
-      confirmText={confirmModal.confirmText}
-      confirmVariant={confirmModal.confirmVariant}
-      onConfirm={confirmModal.onConfirm}
-      onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
-    />
-
-    {/* Global Toast Notifications */}
-    <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-  </>
+      {/* Global Toast Notifications */}
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </>
   );
 }

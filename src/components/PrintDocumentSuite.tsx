@@ -57,10 +57,13 @@ const dottedOrValue = (value?: string, minWidth = 110) => {
 };
 
 const RunningHeader: React.FC<{ settings: CompanySettings }> = ({ settings }) => {
-  const companyUpper = (settings.name || 'TOUCH OF WOOD DECORATION WORKS LLC').toUpperCase();
-  const address = settings.address || 'Musaffah ICAD, Abu Dhabi, UAE';
-  const phone = settings.phone || '+97126504708';
-  const email = settings.email || 'tow@touchofwood.ae';
+  const companyUpper = (settings.name || 'TOUCH OF WOOD DECORATION WORKS LLC').trim().toUpperCase();
+  const address = (settings.address || 'Musaffah ICAD, Abu Dhabi, UAE')
+    .replace(/\r?\n+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const phone = (settings.phone || '+97126504708').trim();
+  const email = (settings.email || 'tow@touchofwood.ae').trim();
 
   return (
     <div style={{ marginBottom: '10px', flexShrink: 0 }}>
@@ -68,35 +71,42 @@ const RunningHeader: React.FC<{ settings: CompanySettings }> = ({ settings }) =>
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: '10px',
-          paddingBottom: '6px',
+          flexWrap: 'nowrap',
+          paddingBottom: '5px',
           borderBottom: `2px solid ${BRAND_BROWN}`,
         }}
       >
         <img
           src={resolveOfficialLogo(settings.logoUrl)}
           alt="Touch Of Wood"
-          style={{ width: '36px', height: '36px', objectFit: 'contain', flexShrink: 0 }}
+          style={{
+            width: '38px',
+            height: '38px',
+            objectFit: 'contain',
+            flexShrink: 0,
+            marginRight: '8px',
+          }}
           referrerPolicy="no-referrer"
         />
         <div
           style={{
+            flex: 1,
+            minWidth: 0,
             fontFamily: CANDARA_FONT,
             fontStyle: 'normal',
-            fontSize: '9.5pt',
-            fontWeight: 700,
+            fontSize: '7.8pt',
             color: '#111111',
-            letterSpacing: '0.1px',
-            lineHeight: 1.25,
+            lineHeight: 1.2,
+            whiteSpace: 'nowrap',
           }}
         >
-          {companyUpper}
-          <span style={{ margin: '0 6px', color: '#6b7280', fontWeight: 400 }}>|</span>
-          {address}
-          <span style={{ margin: '0 6px', color: '#6b7280', fontWeight: 400 }}>|</span>
-          {phone}
-          <span style={{ margin: '0 6px', color: '#6b7280', fontWeight: 400 }}>|</span>
-          {email}
+          <strong style={{ fontWeight: 700 }}>{companyUpper}</strong>
+          <span style={{ margin: '0 5px', color: '#6b7280', fontWeight: 400 }}>|</span>
+          <span style={{ fontWeight: 600, color: '#1f2937' }}>{address}</span>
+          <span style={{ margin: '0 5px', color: '#6b7280', fontWeight: 400 }}>|</span>
+          <span style={{ fontWeight: 600, color: '#1f2937' }}>{phone}</span>
+          <span style={{ margin: '0 5px', color: '#6b7280', fontWeight: 400 }}>|</span>
+          <span style={{ fontWeight: 600, color: '#1f2937' }}>{email}</span>
         </div>
       </div>
     </div>
@@ -1088,13 +1098,18 @@ export const PrintContractDocument: React.FC<{
         showClientSign
       >
         <p style={bodyPStyle}>
-          <strong>12.2 Cancellation Deductions &amp; Settlement:</strong> Upon cancellation or termination:
-          (a) a non-negotiable <strong>{formatPercentWord(t.cancellationFeePct)}</strong> cancellation fee
-          calculated on the gross non-discounted contract value shall apply; (b) the Contractor shall deduct
-          all gross-valued work completed, non-recoverable materials purchased, and custom items fabricated;
-          (c) custom-manufactured joinery and specially ordered materials are strictly non-refundable; and
-          (d) any balance owed to the Contractor exceeding amounts already paid shall be settled by the Client
-          within <strong>{formatNumberWord(t.cancellationSettlementDays)}</strong> calendar days.
+          <strong>12.2 Cancellation Deductions &amp; Settlement:</strong> Upon cancellation or termination:{' '}
+          (a) a non-negotiable <strong>{formatPercentWord(t.cancellationFeePct)}</strong> cancellation and
+          administrative fee calculated on the gross non-discounted Contract Value shall apply; (b) the
+          Contractor shall deduct and retain all gross-valued architectural design, 3D visualization, site
+          survey, laser measurement, and shop drawing engineering fees incurred up to the termination date
+          (billed at the Contractor&apos;s standard design rates or as itemized herein), alongside all
+          gross-valued workshop fabrication completed, labor hours expended, non-recoverable materials
+          purchased, and custom items ordered; (c) custom-manufactured joinery, specialized hardware, and
+          specially ordered raw materials are strictly non-refundable and non-returnable; and (d) any balance
+          owed to the Contractor exceeding amounts already paid by the Client shall be settled in full within{' '}
+          <strong>{formatNumberWord(t.cancellationSettlementDays)}</strong> calendar days of issuing the final
+          settlement statement.
         </p>
 
         <ClauseHeading number={13} title="LIMITATION OF LIABILITY" />

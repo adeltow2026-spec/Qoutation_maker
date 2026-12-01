@@ -28,13 +28,13 @@ import {
 import { ProductPickerModal } from '../components/ProductPickerModal';
 import { FormattedDescription } from '../components/FormattedDescription';
 import { InternalCostingSpreadsheet } from '../components/InternalCostingSpreadsheet';
+import { compressImageFile } from '../utils/documentSuite';
 import {
   Plus,
   Trash2,
   Package,
   Layers,
   FileDown,
-  Save,
   RotateCcw,
   Building2,
   Calendar,
@@ -54,6 +54,9 @@ import {
   FileCheck2,
   ChevronDown,
   ChevronUp,
+  Lock,
+  Eye,
+  Copy,
 } from 'lucide-react';
 
 export const DEFAULT_COMMERCIAL_CLAUSE =
@@ -66,9 +69,11 @@ interface QuotationEditorViewProps {
   settings: CompanySettings;
   users?: UserProfile[];
   currentUserId?: string;
+  isAdmin?: boolean;
+  isReadOnly?: boolean;
   onOpenUserModal?: () => void;
-  onSaveQuotation: (quote: Quotation) => void;
-  onSaveDraft: (quote: Quotation) => void;
+  onAutoSaveQuotation: (quote: Quotation) => void;
+  onDuplicateQuote?: (quote: Quotation) => void;
   onReset: () => void;
   onOpenCustomerModal: () => void;
   onOpenProductModal: () => void;
@@ -82,9 +87,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   settings,
   users = [],
   currentUserId,
+  isAdmin = false,
+  isReadOnly = false,
   onOpenUserModal,
-  onSaveQuotation,
-  onSaveDraft,
+  onAutoSaveQuotation,
+  onDuplicateQuote,
   onReset,
   onOpenCustomerModal,
   onOpenProductModal,
@@ -136,14 +143,43 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   const [pickerTarget, setPickerTarget] = useState<{ scopeIndex: number; catIndex: number } | null>(null);
 
   const activeQuoteIdRef = useRef<string>(initialQuotation.id);
+  const lastRemoteUpdatedAtRef = useRef<string>(initialQuotation.updatedAt || '');
+  const hasLocalEditsRef = useRef<boolean>(false);
+  const lastLocalEditTimeRef = useRef<number>(0);
 
-  // Sync ONLY when a genuinely different quotation is opened (e.g. from quotations list or Reset)
+  // Sync when a different quotation is opened OR when a newer remote update arrives from another device
   useEffect(() => {
-    if (initialQuotation.id !== activeQuoteIdRef.current) {
-      activeQuoteIdRef.current = initialQuotation.id;
+    const incomingId = initialQuotation.id;
+    const incomingUpdatedAt = initialQuotation.updatedAt || '';
+
+    if (incomingId !== activeQuoteIdRef.current) {
+      activeQuoteIdRef.current = incomingId;
+      lastRemoteUpdatedAtRef.current = incomingUpdatedAt;
+      hasLocalEditsRef.current = false;
+      setQuote(resolveQuoteDefaults(initialQuotation));
+      return;
+    }
+
+    // If another device updated this quotation (or photo hydration completed), apply when user isn't actively typing
+    const msSinceLocalEdit = Date.now() - lastLocalEditTimeRef.current;
+    const remoteChanged =
+      incomingUpdatedAt && incomingUpdatedAt !== lastRemoteUpdatedAtRef.current;
+    const photoHydrated = initialQuotation.scopes.some((s, idx) => {
+      const localUrl = quote.scopes[idx]?.photoUrl || '';
+      return s.photoUrl && s.photoUrl !== localUrl && localUrl.startsWith('photo://');
+    });
+
+    if ((remoteChanged && msSinceLocalEdit > 1800) || photoHydrated) {
+      lastRemoteUpdatedAtRef.current = incomingUpdatedAt;
+      hasLocalEditsRef.current = false;
       setQuote(resolveQuoteDefaults(initialQuotation));
     }
-  }, [initialQuotation.id]);
+  }, [initialQuotation]);
+
+  const markLocalEdit = () => {
+    hasLocalEditsRef.current = true;
+    lastLocalEditTimeRef.current = Date.now();
+  };
 
   // Sync salesperson selection without resetting quote content
   useEffect(() => {
@@ -168,24 +204,28 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     }
   }, [initialQuotation.id, initialQuotation.salesPerson, users, currentUserId]);
 
-  // Per-scope photo upload handlers
-  const handleScopePhotoUpload = (scopeIndex: number, e: React.ChangeEvent<HTMLInputElement>) => {
+  // Per-scope photo upload handlers (compressed before saving to /photos/{photoId})
+  const handleScopePhotoUpload = async (
+    scopeIndex: number,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    if (isReadOnly) return;
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Please select an image under 5MB.');
-      return;
+    try {
+      const compressed = await compressImageFile(file, 960, 0.82);
+      markLocalEdit();
+      handleUpdateScopeField(scopeIndex, 'photoUrl', compressed);
+    } catch (err) {
+      console.error('Failed to compress scope photo:', err);
+    } finally {
+      e.target.value = '';
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        handleUpdateScopeField(scopeIndex, 'photoUrl', reader.result as string);
-      }
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleRemoveScopePhoto = (scopeIndex: number) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       nextScopes[scopeIndex] = {
@@ -212,6 +252,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
   // Update customer and auto-populate address if customer changes
   const handleCustomerChange = (customerId: number) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     const cust = customers.find((c) => c.id === customerId);
     setQuote((prev) => ({
       ...prev,
@@ -223,6 +265,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
   // Scope mutations
   const handleAddScope = () => {
+    if (isReadOnly) return;
+    markLocalEdit();
     const newScope = createBlankScope(`Scope Item ${quote.scopes.length + 1}`);
     setQuote((prev) => ({
       ...prev,
@@ -231,10 +275,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   };
 
   const handleDeleteScope = (scopeIndex: number) => {
+    if (isReadOnly) return;
     if (quote.scopes.length <= 1) {
-      alert('A quotation must contain at least one scope item.');
       return;
     }
+    markLocalEdit();
     setQuote((prev) => ({
       ...prev,
       scopes: prev.scopes.filter((_, i) => i !== scopeIndex),
@@ -246,6 +291,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     field: keyof ScopeItem,
     value: any
   ) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       nextScopes[scopeIndex] = {
@@ -258,6 +305,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
   // Category mutations
   const handleAddCategory = (scopeIndex: number) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
@@ -271,11 +320,12 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   };
 
   const handleDeleteCategory = (scopeIndex: number, catIndex: number) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
       if (targetScope.categories.length <= 1) {
-        alert('Each scope must have at least one category.');
         return prev;
       }
       targetScope.categories = targetScope.categories.filter((_, i) => i !== catIndex);
@@ -285,6 +335,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   };
 
   const handleUpdateCategoryName = (scopeIndex: number, catIndex: number, name: string) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
@@ -298,6 +350,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
   // Row mutations
   const handleAddBlankRow = (scopeIndex: number, catIndex: number) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
@@ -311,12 +365,13 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   };
 
   const handleDeleteRow = (scopeIndex: number, catIndex: number, rowIndex: number) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
       const targetCats = [...targetScope.categories];
       if (targetCats[catIndex].rows.length <= 1) {
-        // keep at least one row or reset it
         targetCats[catIndex].rows = [createBlankRow('', 1, 0, 'pcs')];
       } else {
         targetCats[catIndex].rows = targetCats[catIndex].rows.filter((_, i) => i !== rowIndex);
@@ -334,6 +389,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     field: keyof CategoryRowItem,
     value: any
   ) => {
+    if (isReadOnly) return;
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
@@ -357,9 +414,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     rowIndex: number,
     productId: string
   ) => {
+    if (isReadOnly) return;
     const prod = products.find((p) => p.id === productId);
     if (!prod) return;
 
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
@@ -372,7 +431,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
         productCode: prod.code,
         desc: prod.desc,
         unit: prod.unit || 'pcs',
-        cost: prod.price, // Automatically fill unit cost!
+        cost: prod.price,
       };
 
       targetCats[catIndex] = { ...targetCats[catIndex], rows: targetRows };
@@ -384,22 +443,23 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
   // Open modal to add multiple library products into a category
   const handleOpenPickerForCategory = (scopeIndex: number, catIndex: number) => {
+    if (isReadOnly) return;
     setPickerTarget({ scopeIndex, catIndex });
     setPickerModalOpen(true);
   };
 
   // Handle items selected from the modal
   const handleInsertSelectedProducts = (selectedProducts: Product[]) => {
-    if (!pickerTarget || selectedProducts.length === 0) return;
+    if (isReadOnly || !pickerTarget || selectedProducts.length === 0) return;
     const { scopeIndex, catIndex } = pickerTarget;
 
+    markLocalEdit();
     setQuote((prev) => {
       const nextScopes = [...prev.scopes];
       const targetScope = { ...nextScopes[scopeIndex] };
       const targetCats = [...targetScope.categories];
       const currentRows = [...targetCats[catIndex].rows];
 
-      // Filter out a single initial empty row if user hasn't typed anything
       const cleanedRows =
         currentRows.length === 1 && !currentRows[0].desc && currentRows[0].cost === 0
           ? []
@@ -411,7 +471,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
         productCode: prod.code,
         desc: prod.desc,
         qty: 1,
-        cost: prod.price, // Auto-populated unit cost
+        cost: prod.price,
         unit: prod.unit || 'pcs',
       }));
 
@@ -425,10 +485,10 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     });
   };
 
-  // Form submission / saves
+  // Build normalized quotation payload
   const getCurrentQuotationPayload = (): Quotation => {
     const activeSalesPerson =
-      salesPersonMode === 'Other' ? salesPersonCustom.trim() || 'Admin User' : salesPersonMode;
+      salesPersonMode === 'Other' ? salesPersonCustom.trim() || 'Team Member' : salesPersonMode;
 
     return {
       ...quote,
@@ -441,32 +501,27 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     };
   };
 
-  const handleSave = () => {
-    const payload = getCurrentQuotationPayload();
-    if (!payload.quoteNo.trim()) {
-      const prefix = settings.quotePrefix || 'QT';
-      const seq = Math.floor(1000 + Math.random() * 9000);
-      payload.quoteNo = `${prefix}-${new Date().getFullYear()}-${String(seq).padStart(5, '0')}`;
-    }
-    onSaveQuotation(payload);
-  };
+  // Automatic background save to Cloud Firestore whenever editable fields change
+  const autoSaveCallbackRef = useRef(onAutoSaveQuotation);
+  autoSaveCallbackRef.current = onAutoSaveQuotation;
 
-  const handleDraft = () => {
-    const payload = getCurrentQuotationPayload();
-    if (!payload.quoteNo.trim()) {
-      const prefix = settings.quotePrefix || 'QT';
-      const seq = Math.floor(1000 + Math.random() * 9000);
-      payload.quoteNo = `${prefix}-${new Date().getFullYear()}-${String(seq).padStart(5, '0')}`;
-    }
-    onSaveDraft(payload);
-  };
+  useEffect(() => {
+    if (isReadOnly || !hasLocalEditsRef.current) return;
+    const timer = setTimeout(() => {
+      const payload = getCurrentQuotationPayload();
+      lastRemoteUpdatedAtRef.current = payload.updatedAt;
+      hasLocalEditsRef.current = false;
+      autoSaveCallbackRef.current(payload);
+    }, 750);
+    return () => clearTimeout(timer);
+  }, [quote, salesPersonMode, salesPersonCustom, overheadPct, markupPct, isReadOnly]);
 
   const handlePrint = () => {
     const payload = getCurrentQuotationPayload();
-    if (!payload.quoteNo.trim()) {
-      const prefix = settings.quotePrefix || 'QT';
-      const seq = Math.floor(1000 + Math.random() * 9000);
-      payload.quoteNo = `${prefix}-${new Date().getFullYear()}-${String(seq).padStart(5, '0')}`;
+    if (!isReadOnly && hasLocalEditsRef.current) {
+      lastRemoteUpdatedAtRef.current = payload.updatedAt;
+      hasLocalEditsRef.current = false;
+      onAutoSaveQuotation(payload);
     }
     onPrintQuote(payload);
   };
@@ -480,6 +535,35 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
   return (
     <div className="p-2.5 sm:p-5 md:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6">
+      {/* View-Only Banner when viewing another team member's quotation */}
+      {isReadOnly && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 flex items-center justify-center shrink-0">
+              <Eye className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-amber-950">
+                View-Only Mode — Created by {quote.salesPerson || 'Team Member'} ({quote.quoteNo})
+              </h3>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Only the creator or an administrator can edit this quotation. You can inspect all items, print/export PDF, or duplicate it under your own quotation number.
+              </p>
+            </div>
+          </div>
+          {onDuplicateQuote && (
+            <button
+              type="button"
+              onClick={() => onDuplicateQuote(quote)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg transition-colors cursor-pointer shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Duplicate as My Quote
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Quotation Header & Master Details Card */}
       <section className="bg-white rounded-xl shadow-sm border border-slate-200 p-3.5 sm:p-5 md:p-6 space-y-4 sm:space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 sm:pb-4 gap-3">
@@ -495,36 +579,49 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
           <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 bg-blue-50/70 px-3 py-1.5 rounded-xl border border-blue-200">
             <label htmlFor="quotation-number-input" className="text-xs font-bold text-blue-950 flex items-center gap-1 shrink-0">
+              {!isAdmin && <Lock className="w-3 h-3 text-blue-700" />}
               <span>Quotation No:</span>
-              <span className="text-red-500">*</span>
             </label>
             <div className="flex items-center gap-1.5">
               <input
                 id="quotation-number-input"
                 type="text"
                 value={quote.quoteNo}
-                onChange={(e) => setQuote({ ...quote, quoteNo: e.target.value })}
-                placeholder="e.g. QT-2026-00045"
-                className="px-2.5 py-1 text-xs sm:text-sm font-mono font-extrabold text-blue-900 bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 shadow-2xs min-w-[150px] sm:min-w-[170px]"
-                title="Click to edit quotation reference number"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const seq = Math.floor(1000 + Math.random() * 9000);
-                  const prefix = settings.quotePrefix || 'QT';
-                  const generated = `${prefix}-${new Date().getFullYear()}-${String(seq).padStart(5, '0')}`;
-                  setQuote({ ...quote, quoteNo: generated });
+                disabled={!isAdmin || isReadOnly}
+                onChange={(e) => {
+                  if (!isAdmin || isReadOnly) return;
+                  markLocalEdit();
+                  setQuote({ ...quote, quoteNo: e.target.value });
                 }}
-                title="Regenerate standard quotation number sequence"
-                className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-100 rounded-lg border border-blue-200 bg-white transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
+                placeholder="e.g. QT-2026-00045"
+                className="px-2.5 py-1 text-xs sm:text-sm font-mono font-extrabold text-blue-900 bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 shadow-2xs min-w-[150px] sm:min-w-[170px] disabled:bg-blue-50/60 disabled:text-blue-950 disabled:cursor-not-allowed"
+                title={
+                  isAdmin
+                    ? 'Click to edit quotation reference number'
+                    : 'Locked to the creator who generated this quotation'
+                }
+              />
+              {isAdmin && !isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    markLocalEdit();
+                    const seq = Math.floor(1000 + Math.random() * 9000);
+                    const prefix = settings.quotePrefix || 'QT';
+                    const generated = `${prefix}-${new Date().getFullYear()}-${String(seq).padStart(5, '0')}`;
+                    setQuote({ ...quote, quoteNo: generated });
+                  }}
+                  title="Regenerate standard quotation number sequence"
+                  className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-100 rounded-lg border border-blue-200 bg-white transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         </div>
 
+        <fieldset disabled={isReadOnly} className="contents">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           {/* Customer Selection */}
           <div>
@@ -532,18 +629,20 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
               <label className="text-xs font-bold text-slate-700">
                 Customer <span className="text-red-500">*</span>
               </label>
-              <button
-                type="button"
-                onClick={onOpenCustomerModal}
-                className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1"
-              >
-                <Plus className="w-3 h-3" /> New Customer
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomerModal}
+                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" /> New Customer
+                </button>
+              )}
             </div>
             <select
               value={quote.customerId}
               onChange={(e) => handleCustomerChange(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+              className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-75"
             >
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -561,9 +660,12 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
             <input
               type="text"
               value={quote.project}
-              onChange={(e) => setQuote({ ...quote, project: e.target.value })}
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, project: e.target.value });
+              }}
               placeholder="e.g. Marina Bay Tower - Glazing Package"
-              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-75"
             />
           </div>
 
@@ -572,8 +674,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
             <label className="block text-xs font-bold text-slate-700 mb-1.5">Currency</label>
             <select
               value={quote.currency}
-              onChange={(e) => setQuote({ ...quote, currency: e.target.value })}
-              className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, currency: e.target.value });
+              }}
+              className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-75"
             >
               <option value="AED">AED — United Arab Emirates Dirham</option>
               <option value="USD">USD — US Dollar ($)</option>
@@ -592,9 +697,12 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
             <textarea
               rows={2}
               value={quote.address}
-              onChange={(e) => setQuote({ ...quote, address: e.target.value })}
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, address: e.target.value });
+              }}
               placeholder="Street address, building, city, country..."
-              className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 resize-none"
+              className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 resize-none disabled:opacity-75"
             />
           </div>
 
@@ -606,8 +714,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 <input
                   type="date"
                   value={quote.date}
-                  onChange={(e) => setQuote({ ...quote, date: e.target.value })}
-                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  onChange={(e) => {
+                    markLocalEdit();
+                    setQuote({ ...quote, date: e.target.value });
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-75"
                 />
               </div>
               <div>
@@ -615,16 +726,22 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 <input
                   type="date"
                   value={quote.validUntil}
-                  onChange={(e) => setQuote({ ...quote, validUntil: e.target.value })}
-                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  onChange={(e) => {
+                    markLocalEdit();
+                    setQuote({ ...quote, validUntil: e.target.value });
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-75"
                 />
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="block text-[11px] font-bold text-slate-600">Estimator / Sales Person</label>
-                {onOpenUserModal && (
+                <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1">
+                  {!isAdmin && <Lock className="w-3 h-3 text-slate-400" />}
+                  <span>Estimator / Sales Person</span>
+                </label>
+                {onOpenUserModal && isAdmin && (
                   <button
                     type="button"
                     onClick={onOpenUserModal}
@@ -637,12 +754,15 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
               <div className="flex gap-2">
                 <select
                   value={salesPersonMode}
+                  disabled={!isAdmin || isReadOnly}
                   onChange={(e) => {
+                    if (!isAdmin || isReadOnly) return;
                     const val = e.target.value;
                     if (val === '__manage__') {
                       if (onOpenUserModal) onOpenUserModal();
                       return;
                     }
+                    markLocalEdit();
                     setSalesPersonMode(val);
                     if (val !== 'Other') {
                       setQuote((prev) => ({ ...prev, salesPerson: val }));
@@ -650,7 +770,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                       setQuote((prev) => ({ ...prev, salesPerson: salesPersonCustom }));
                     }
                   }}
-                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg font-medium"
+                  className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg font-medium disabled:opacity-75 disabled:cursor-not-allowed"
                 >
                   {users && users.length > 0 ? (
                     users.map((u) => (
@@ -665,25 +785,29 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                     </>
                   )}
                   <option value="Other">Custom Estimator Name...</option>
-                  <option value="__manage__">⚙ Manage Team Members...</option>
+                  {isAdmin && <option value="__manage__">Manage Team Members...</option>}
                 </select>
                 {salesPersonMode === 'Other' && (
                   <input
                     type="text"
                     value={salesPersonCustom}
+                    disabled={!isAdmin || isReadOnly}
                     onChange={(e) => {
+                      if (!isAdmin || isReadOnly) return;
                       const val = e.target.value;
+                      markLocalEdit();
                       setSalesPersonCustom(val);
                       setQuote((prev) => ({ ...prev, salesPerson: val }));
                     }}
                     placeholder="Enter name"
-                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-75"
                   />
                 )}
               </div>
             </div>
           </div>
         </div>
+        </fieldset>
       </section>
 
       {/* Main Costing Workspace Tabs */}
@@ -725,29 +849,39 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
         {/* Tab 1: Internal Costing & Estimation (Option 1: Classic Hierarchical WBS Excel Sheet) */}
         {activeTab === 'internal' && (
-          <InternalCostingSpreadsheet
-            quote={quote}
-            products={products}
-            overheadPct={overheadPct}
-            setOverheadPct={setOverheadPct}
-            markupPct={markupPct}
-            setMarkupPct={setMarkupPct}
-            expandedSpecs={expandedSpecs}
-            toggleScopeSpecs={toggleScopeSpecs}
-            onOpenPickerForCategory={handleOpenPickerForCategory}
-            onAddScope={handleAddScope}
-            onDeleteScope={handleDeleteScope}
-            onUpdateScopeField={handleUpdateScopeField}
-            onScopePhotoUpload={handleScopePhotoUpload}
-            onRemoveScopePhoto={handleRemoveScopePhoto}
-            onAddCategory={handleAddCategory}
-            onDeleteCategory={handleDeleteCategory}
-            onUpdateCategoryName={handleUpdateCategoryName}
-            onAddBlankRow={handleAddBlankRow}
-            onDeleteRow={handleDeleteRow}
-            onUpdateRowField={handleUpdateRowField}
-            onSelectProductForRow={handleSelectProductForRow}
-          />
+          <fieldset disabled={isReadOnly} className="contents">
+            <InternalCostingSpreadsheet
+              quote={quote}
+              products={products}
+              overheadPct={overheadPct}
+              setOverheadPct={(pct) => {
+                if (isReadOnly) return;
+                markLocalEdit();
+                setOverheadPct(pct);
+              }}
+              markupPct={markupPct}
+              setMarkupPct={(pct) => {
+                if (isReadOnly) return;
+                markLocalEdit();
+                setMarkupPct(pct);
+              }}
+              expandedSpecs={expandedSpecs}
+              toggleScopeSpecs={toggleScopeSpecs}
+              onOpenPickerForCategory={handleOpenPickerForCategory}
+              onAddScope={handleAddScope}
+              onDeleteScope={handleDeleteScope}
+              onUpdateScopeField={handleUpdateScopeField}
+              onScopePhotoUpload={handleScopePhotoUpload}
+              onRemoveScopePhoto={handleRemoveScopePhoto}
+              onAddCategory={handleAddCategory}
+              onDeleteCategory={handleDeleteCategory}
+              onUpdateCategoryName={handleUpdateCategoryName}
+              onAddBlankRow={handleAddBlankRow}
+              onDeleteRow={handleDeleteRow}
+              onUpdateRowField={handleUpdateRowField}
+              onSelectProductForRow={handleSelectProductForRow}
+            />
+          </fieldset>
         )}
 
         {/* Tab 2: Client Quotation (Consolidated Line Items & Pricing) */}
@@ -855,6 +989,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                               dir="ltr"
                               min="0"
                               step="0.01"
+                              disabled={isReadOnly}
                               value={
                                 scope.clientPrice !== null && scope.clientPrice !== undefined
                                   ? scope.clientPrice
@@ -869,7 +1004,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                                 );
                               }}
                               placeholder={formatMoney(suggestedPrice)}
-                              className="w-full px-3 py-1.5 text-xs font-mono font-bold text-left text-emerald-700 bg-emerald-50/50 border border-emerald-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 shadow-2xs"
+                              className="w-full px-3 py-1.5 text-xs font-mono font-bold text-left text-emerald-700 bg-emerald-50/50 border border-emerald-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 shadow-2xs disabled:opacity-75 disabled:cursor-not-allowed"
                             />
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900 text-sm">
@@ -924,17 +1059,20 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                         dir="ltr"
                         min="0"
                         step="0.1"
+                        disabled={isReadOnly}
                         value={quote.vatPct === 0 ? '' : quote.vatPct}
                         placeholder="0"
                         onFocus={(e) => e.target.select()}
                         onChange={(e) => {
+                          if (isReadOnly) return;
+                          markLocalEdit();
                           const v = e.target.value;
                           setQuote({
                             ...quote,
                             vatPct: v === '' ? 0 : Math.max(0, parseFloat(v) || 0),
                           });
                         }}
-                        className="w-14 px-2 py-0.5 text-xs text-left font-mono font-bold bg-slate-50 border border-slate-300 rounded focus:bg-white focus:ring-1 focus:ring-blue-500"
+                        className="w-14 px-2 py-0.5 text-xs text-left font-mono font-bold bg-slate-50 border border-slate-300 rounded focus:bg-white focus:ring-1 focus:ring-blue-500 disabled:opacity-75"
                       />
                       <span className="font-bold">%</span>
                     </div>
@@ -1024,47 +1162,61 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                   Syncs with Print &amp; Bottom Section
                 </span>
               </div>
+              <fieldset disabled={isReadOnly} className="contents">
               <textarea
                 rows={4}
                 value={quote.notes}
-                onChange={(e) => setQuote({ ...quote, notes: e.target.value })}
+                onChange={(e) => {
+                  markLocalEdit();
+                  setQuote({ ...quote, notes: e.target.value });
+                }}
                 placeholder="Enter special scope notes, market fluctuation conditions, sample approval remarks, site access requirements, or client instructions..."
-                className="w-full p-3 text-xs bg-white border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed text-slate-800 font-normal"
+                className="w-full p-3 text-xs bg-white border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed text-slate-800 font-normal disabled:opacity-75"
               />
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] text-slate-500 font-semibold">Quick Presets:</span>
-                  <button
-                    type="button"
-                    onClick={() => setQuote((prev) => ({ ...prev, notes: DEFAULT_COMMERCIAL_CLAUSE }))}
-                    className="px-2.5 py-1 text-[11px] bg-blue-600 hover:bg-blue-700 text-white rounded font-medium cursor-pointer shadow-2xs transition-colors"
-                  >
-                    Market Fluctuation &amp; Delay Clause
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setQuote((prev) => ({
-                        ...prev,
-                        notes:
-                          '• Material Availability: Market availability is highly fluctuated; please decide promptly on existing materials with supplier re-check.\n• Approval Timeline: Delay in confirming shop drawings and finish samples will cause price adjustments according to current supplier rates.',
-                      }))
-                    }
-                    className="px-2 py-1 text-[11px] bg-white hover:bg-slate-100 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer transition-colors"
-                  >
-                    Material &amp; Sample Notice
-                  </button>
+              {!isReadOnly && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-slate-500 font-semibold">Quick Presets:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({ ...prev, notes: DEFAULT_COMMERCIAL_CLAUSE }));
+                      }}
+                      className="px-2.5 py-1 text-[11px] bg-blue-600 hover:bg-blue-700 text-white rounded font-medium cursor-pointer shadow-2xs transition-colors"
+                    >
+                      Market Fluctuation &amp; Delay Clause
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({
+                          ...prev,
+                          notes:
+                            '• Material Availability: Market availability is highly fluctuated; please decide promptly on existing materials with supplier re-check.\n• Approval Timeline: Delay in confirming shop drawings and finish samples will cause price adjustments according to current supplier rates.',
+                        }));
+                      }}
+                      className="px-2.5 py-1 text-[11px] bg-white hover:bg-slate-100 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer transition-colors"
+                    >
+                      Material &amp; Sample Notice
+                    </button>
+                  </div>
+                  {quote.notes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({ ...prev, notes: '' }));
+                      }}
+                      className="text-[11px] text-red-600 hover:text-red-800 font-medium cursor-pointer"
+                    >
+                      Clear Notes
+                    </button>
+                  )}
                 </div>
-                {quote.notes && (
-                  <button
-                    type="button"
-                    onClick={() => setQuote((prev) => ({ ...prev, notes: '' }))}
-                    className="text-[11px] text-red-600 hover:text-red-800 font-medium cursor-pointer"
-                  >
-                    Clear Notes
-                  </button>
-                )}
-              </div>
+              )}
+              </fieldset>
             </div>
           </div>
         )}
@@ -1088,29 +1240,33 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
           </div>
 
           {/* Quick Reset to Company Defaults */}
-          <button
-            type="button"
-            onClick={() => {
-              setQuote((prev) => ({
-                ...prev,
-                paymentTerms:
-                  settings.paymentTerms ||
-                  '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
-                completionTerms:
-                  settings.completionTerms ||
-                  'The timeline will be explained in the contract.',
-                notes: settings.defaultNotes || prev.notes,
-                terms: settings.defaultTerms || prev.terms,
-              }));
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-2xs transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-            Reset to Company Defaults
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                markLocalEdit();
+                setQuote((prev) => ({
+                  ...prev,
+                  paymentTerms:
+                    settings.paymentTerms ||
+                    '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+                  completionTerms:
+                    settings.completionTerms ||
+                    'The timeline will be explained in the contract.',
+                  notes: settings.defaultNotes || prev.notes,
+                  terms: settings.defaultTerms || prev.terms,
+                }));
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-2xs transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+              Reset to Company Defaults
+            </button>
+          )}
         </div>
 
         <div className="p-6 space-y-6">
+          <fieldset disabled={isReadOnly} className="contents">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Box 1: Commercial Notes & Special Conditions */}
             <div className="space-y-2">
@@ -1124,8 +1280,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 </span>
               </div>
 
-              {/* Warning banner if duplicate payment text is detected in notes */}
-              {quote.notes &&
+              {!isReadOnly &&
+                quote.notes &&
                 (quote.notes.includes('Payment Terms:') || quote.notes.includes('60% in advance')) &&
                 quote.notes.includes('Completion of Works') && (
                   <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg flex items-center justify-between text-xs text-amber-900 gap-2">
@@ -1134,7 +1290,10 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setQuote((prev) => ({ ...prev, notes: DEFAULT_COMMERCIAL_CLAUSE }))}
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({ ...prev, notes: DEFAULT_COMMERCIAL_CLAUSE }));
+                      }}
                       className="px-2.5 py-1 text-[11px] bg-amber-600 hover:bg-amber-700 text-white font-bold rounded cursor-pointer whitespace-nowrap shadow-2xs"
                     >
                       Replace with Market Fluctuation Clause
@@ -1145,46 +1304,57 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
               <textarea
                 rows={5}
                 value={quote.notes}
-                onChange={(e) => setQuote({ ...quote, notes: e.target.value })}
+                onChange={(e) => {
+                  markLocalEdit();
+                  setQuote({ ...quote, notes: e.target.value });
+                }}
                 placeholder="Enter special scope notes, market fluctuation conditions, sample approval remarks, site access requirements, or client instructions..."
-                className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed font-normal"
+                className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed font-normal disabled:opacity-75"
               />
 
-              {/* Quick Presets for Commercial Notes */}
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] text-slate-400 font-semibold mr-0.5">Quick Presets:</span>
-                  <button
-                    type="button"
-                    onClick={() => setQuote((prev) => ({ ...prev, notes: DEFAULT_COMMERCIAL_CLAUSE }))}
-                    className="px-2.5 py-0.5 text-[10.5px] bg-blue-50 hover:bg-blue-100 text-blue-800 rounded border border-blue-300 font-semibold cursor-pointer shadow-2xs transition-colors"
-                  >
-                    Market Fluctuation &amp; Delay Clause
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setQuote((prev) => ({
-                        ...prev,
-                        notes:
-                          '• Material Availability: Market availability is highly fluctuated; please decide promptly on existing materials with supplier re-check.\n• Approval Timeline: Delay in confirming shop drawings and finish samples will cause price adjustments according to current supplier rates.',
-                      }))
-                    }
-                    className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer transition-colors"
-                  >
-                    Material &amp; Sample Notice
-                  </button>
+              {!isReadOnly && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-slate-400 font-semibold mr-0.5">Quick Presets:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({ ...prev, notes: DEFAULT_COMMERCIAL_CLAUSE }));
+                      }}
+                      className="px-2.5 py-0.5 text-[10.5px] bg-blue-50 hover:bg-blue-100 text-blue-800 rounded border border-blue-300 font-semibold cursor-pointer shadow-2xs transition-colors"
+                    >
+                      Market Fluctuation &amp; Delay Clause
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({
+                          ...prev,
+                          notes:
+                            '• Material Availability: Market availability is highly fluctuated; please decide promptly on existing materials with supplier re-check.\n• Approval Timeline: Delay in confirming shop drawings and finish samples will cause price adjustments according to current supplier rates.',
+                        }));
+                      }}
+                      className="px-2.5 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer transition-colors"
+                    >
+                      Material &amp; Sample Notice
+                    </button>
+                  </div>
+                  {quote.notes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markLocalEdit();
+                        setQuote((prev) => ({ ...prev, notes: '' }));
+                      }}
+                      className="text-[10.5px] text-red-600 hover:text-red-800 font-medium cursor-pointer"
+                    >
+                      Clear Notes
+                    </button>
+                  )}
                 </div>
-                {quote.notes && (
-                  <button
-                    type="button"
-                    onClick={() => setQuote((prev) => ({ ...prev, notes: '' }))}
-                    className="text-[10.5px] text-red-600 hover:text-red-800 font-medium cursor-pointer"
-                  >
-                    Clear Notes
-                  </button>
-                )}
-              </div>
+              )}
               <p className="text-[11px] text-slate-500">
                 Custom commercial notes are highlighted in an elegant blue box on official quotation prints and PDFs.
               </p>
@@ -1204,65 +1374,73 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
               <textarea
                 rows={5}
                 value={quote.paymentTerms || ''}
-                onChange={(e) => setQuote({ ...quote, paymentTerms: e.target.value })}
+                onChange={(e) => {
+                  markLocalEdit();
+                  setQuote({ ...quote, paymentTerms: e.target.value });
+                }}
                 placeholder="1. 60% Advance Payment...&#10;2. 30% Fabrication...&#10;3. 10% Delivery & Handover..."
-                className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600 leading-relaxed font-mono"
+                className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600 leading-relaxed font-mono disabled:opacity-75"
               />
-              {/* Quick Presets */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[10px] text-slate-400 font-semibold mr-1">Quick Presets:</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setQuote((prev) => ({
-                      ...prev,
-                      paymentTerms:
-                        '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
-                    }))
-                  }
-                  className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
-                >
-                  60 / 30 / 10%
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setQuote((prev) => ({
-                      ...prev,
-                      paymentTerms:
-                        '1. 50% Advance Payment upon contract signing & shop drawing approval\n2. 40% Progressive payment upon delivery of joinery items to project site\n3. 10% Final handover and completion certificate',
-                    }))
-                  }
-                  className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
-                >
-                  50 / 40 / 10%
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setQuote((prev) => ({
-                      ...prev,
-                      paymentTerms:
-                        '1. 70% Advance Payment upon signed quotation confirmation\n2. 30% Prior to final site delivery and handover',
-                    }))
-                  }
-                  className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
-                >
-                  70 / 30%
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setQuote((prev) => ({
-                      ...prev,
-                      paymentTerms: '1. 100% Advance Payment along with confirmed purchase order.',
-                    }))
-                  }
-                  className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
-                >
-                  100% Advance
-                </button>
-              </div>
+              {!isReadOnly && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[10px] text-slate-400 font-semibold mr-1">Quick Presets:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markLocalEdit();
+                      setQuote((prev) => ({
+                        ...prev,
+                        paymentTerms:
+                          '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+                      }));
+                    }}
+                    className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
+                  >
+                    60 / 30 / 10%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markLocalEdit();
+                      setQuote((prev) => ({
+                        ...prev,
+                        paymentTerms:
+                          '1. 50% Advance Payment upon contract signing & shop drawing approval\n2. 40% Progressive payment upon delivery of joinery items to project site\n3. 10% Final handover and completion certificate',
+                      }));
+                    }}
+                    className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
+                  >
+                    50 / 40 / 10%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markLocalEdit();
+                      setQuote((prev) => ({
+                        ...prev,
+                        paymentTerms:
+                          '1. 70% Advance Payment upon signed quotation confirmation\n2. 30% Prior to final site delivery and handover',
+                      }));
+                    }}
+                    className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
+                  >
+                    70 / 30%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markLocalEdit();
+                      setQuote((prev) => ({
+                        ...prev,
+                        paymentTerms: '1. 100% Advance Payment along with confirmed purchase order.',
+                      }));
+                    }}
+                    className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
+                  >
+                    100% Advance
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1278,11 +1456,15 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
             <input
               type="text"
               value={quote.completionTerms || ''}
-              onChange={(e) => setQuote({ ...quote, completionTerms: e.target.value })}
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, completionTerms: e.target.value });
+              }}
               placeholder="The timeline will be explained in the contract."
-              className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600 text-slate-800 font-medium"
+              className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600 text-slate-800 font-medium disabled:opacity-75"
             />
           </div>
+          </fieldset>
 
           {/* Box 4: Standard Contract Clauses & Terms */}
           <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
@@ -1297,7 +1479,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                   Standard Terms &amp; Conditions (11 Contract Clauses)
                 </span>
                 <span className="text-[10px] px-2 py-0.5 bg-slate-200/80 text-slate-700 font-bold rounded">
-                  {showCustomTerms ? 'Hide Customizer' : 'Click to Customize for this Quote'}
+                  {showCustomTerms ? 'Hide' : isReadOnly ? 'View Clauses' : 'Click to Customize for this Quote'}
                 </span>
               </div>
               {showCustomTerms ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
@@ -1310,10 +1492,15 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 </p>
                 <textarea
                   rows={8}
+                  disabled={isReadOnly}
                   value={quote.terms || ''}
-                  onChange={(e) => setQuote({ ...quote, terms: e.target.value })}
+                  onChange={(e) => {
+                    if (isReadOnly) return;
+                    markLocalEdit();
+                    setQuote({ ...quote, terms: e.target.value });
+                  }}
                   placeholder="1. Our offer covers only the scope of works...&#10;2. This Quotation Based on your key plan..."
-                  className="w-full p-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed"
+                  className="w-full p-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed disabled:opacity-75"
                 />
               </div>
             )}
@@ -1321,42 +1508,36 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
         </div>
       </section>
 
-      {/* Sticky Bottom Action Bar */}
+      {/* Sticky Bottom Action Bar (All edits auto-save in the background) */}
       <div className="sticky bottom-4 z-20 bg-white/95 backdrop-blur-md p-4 rounded-xl border border-slate-200 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onReset}
-            className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+            className="px-4 py-2 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
           >
-            Cancel / New
+            New Quotation
           </button>
-          <button
-            type="button"
-            onClick={handleDraft}
-            className="px-4 py-2 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
-          >
-            Save Draft
-          </button>
+          {isReadOnly && onDuplicateQuote && (
+            <button
+              type="button"
+              onClick={() => onDuplicateQuote(quote)}
+              className="px-4 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Duplicate as My Quote
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={handlePrint}
-            className="px-4 py-2 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="px-5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-md flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5" />
-            Print / PDF
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSave}
-            className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-md shadow-blue-500/20 flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            Save &amp; Finalize Quotation
+            <Printer className="w-4 h-4" />
+            Preview &amp; Print / PDF
           </button>
         </div>
       </div>

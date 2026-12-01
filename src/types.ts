@@ -7,6 +7,7 @@ export interface Product {
   price: number; // Unit Cost / Catalog Price
   tax: number; // VAT %
   notes?: string;
+  ownerUid?: string;
 }
 
 export interface Customer {
@@ -18,6 +19,7 @@ export interface Customer {
   trn?: string;
   emiratesId?: string;
   notes?: string;
+  ownerUid?: string;
 }
 
 export interface CategoryRowItem {
@@ -52,14 +54,26 @@ export type QuoteStatus = 'Draft' | 'Sent' | 'Approved' | 'Rejected';
 
 export interface UserProfile {
   id: string;
+  uid?: string;
   name: string;
   email: string;
   phone?: string;
   role: string;
   avatarInitials?: string;
+  quotePrefix?: string;
   password?: string;
   isAdmin?: boolean;
+  approved?: boolean;
   lastLogin?: string;
+}
+
+export interface TeamInvite {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  quotePrefix?: string;
+  approved: boolean;
 }
 
 export interface PrintAuditLog {
@@ -91,6 +105,8 @@ export interface EmailSettings {
 export interface Quotation {
   id: string;
   quoteNo: string;
+  ownerUid?: string;
+  ownerEmail?: string;
   customerId: number;
   customerName?: string;
   project: string;
@@ -353,6 +369,8 @@ export interface ProjectProgressionDocument {
 
 export interface ProjectDocumentSuite {
   id: string;
+  ownerUid?: string;
+  ownerEmail?: string;
   linkedQuotationId?: string;
   linkedQuotationIds?: string[];
   projectTitle: string;

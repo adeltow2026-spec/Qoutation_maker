@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { CompanySettings, BankDetails, ContractTermsConfig, UaeHolidayItem } from '../types';
 import {
   DEFAULT_CONTRACT_TERMS,
@@ -44,6 +44,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newHolidayDate, setNewHolidayDate] = useState('');
   const [newHolidayName, setNewHolidayName] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setFormData(settings);
+  }, [settings]);
 
   const uaeHolidays: UaeHolidayItem[] = Array.isArray(formData.uaePublicHolidays)
     ? formData.uaePublicHolidays
@@ -874,23 +878,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
 
         {/* Action Controls */}
-        <div className="flex items-center justify-between pt-2">
-          <button
-            type="button"
-            onClick={onResetAllData}
-            className="px-4 py-2 text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors cursor-pointer"
-          >
-            Reset All Sample Data
-          </button>
+        {canEditContractLocks ? (
+          <div className="flex items-center justify-between pt-2">
+            <button
+              type="button"
+              onClick={onResetAllData}
+              className="px-4 py-2 text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors cursor-pointer"
+            >
+              Reset All Sample Data
+            </button>
 
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-md shadow-blue-500/20 transition-colors cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            Save Settings &amp; Brand Profile
-          </button>
-        </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-md shadow-blue-500/20 transition-colors cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              Save Settings &amp; Brand Profile
+            </button>
+          </div>
+        ) : (
+          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Company letterhead, tax rates, and contract defaults are managed by the workspace administrator ({MANAGEMENT_ADMIN_EMAIL}).
+            </span>
+          </div>
+        )}
       </form>
     </div>
   );

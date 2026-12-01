@@ -1,11 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { Quotation, Customer } from '../types';
+import { Quotation, Customer, UserProfile } from '../types';
 import { formatMoney } from '../utils/formatters';
-import { Search, Plus, Printer, Trash2, Copy, FileText, ExternalLink, FileSignature } from 'lucide-react';
+import { Search, Plus, Printer, Trash2, Copy, FileText, ExternalLink, FileSignature, Eye } from 'lucide-react';
 
 interface QuotationsListViewProps {
   quotes: Quotation[];
   customers: Customer[];
+  currentUser?: UserProfile;
+  isAdmin?: boolean;
   linkedQuoteIds?: Set<string>;
   onNewQuotation: () => void;
   onOpenQuote: (quote: Quotation) => void;
@@ -18,6 +20,8 @@ interface QuotationsListViewProps {
 export const QuotationsListView: React.FC<QuotationsListViewProps> = ({
   quotes,
   customers,
+  currentUser,
+  isAdmin = false,
   linkedQuoteIds,
   onNewQuotation,
   onOpenQuote,
@@ -105,6 +109,11 @@ export const QuotationsListView: React.FC<QuotationsListViewProps> = ({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {filteredQuotes.map((q) => {
                   const cust = customers.find((c) => c.id === q.customerId);
+                  const canEdit =
+                    isAdmin ||
+                    !q.ownerUid ||
+                    q.ownerUid === currentUser?.id ||
+                    q.ownerUid === currentUser?.uid;
                   return (
                     <tr key={q.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3.5 px-4">
@@ -112,7 +121,7 @@ export const QuotationsListView: React.FC<QuotationsListViewProps> = ({
                           type="button"
                           onClick={() => onOpenQuote(q)}
                           className="font-mono font-bold text-blue-700 hover:text-blue-900 hover:underline cursor-pointer flex items-center gap-1 group text-left"
-                          title={`Open Quotation ${q.quoteNo}`}
+                          title={canEdit ? `Edit Quotation ${q.quoteNo}` : `View Quotation ${q.quoteNo} (Read-Only)`}
                         >
                           <span>{q.quoteNo}</span>
                           <ExternalLink className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity text-blue-500" />
@@ -126,7 +135,17 @@ export const QuotationsListView: React.FC<QuotationsListViewProps> = ({
                         {q.project || 'General'}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600">{q.date}</td>
-                      <td className="py-3.5 px-4 text-slate-600">{q.salesPerson || 'Admin'}</td>
+                      <td className="py-3.5 px-4 text-slate-600">
+                        <div className="flex items-center gap-1.5">
+                          <span>{q.salesPerson || 'Admin'}</span>
+                          {!canEdit && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded">
+                              <Eye className="w-2.5 h-2.5" />
+                              View Only
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900">
                         {formatMoney(q.total)} {q.currency}
                       </td>
@@ -137,7 +156,7 @@ export const QuotationsListView: React.FC<QuotationsListViewProps> = ({
                             onClick={() => onOpenQuote(q)}
                             className="px-2.5 py-1 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors cursor-pointer"
                           >
-                            Open
+                            {canEdit ? 'Open' : 'View'}
                           </button>
                           {onCreateDocumentSuite && (
                             <button
@@ -168,19 +187,21 @@ export const QuotationsListView: React.FC<QuotationsListViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onDuplicateQuote(q)}
-                            title="Duplicate Quote"
+                            title="Duplicate as My Quote"
                             className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
                           >
                             <Copy className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteQuote(q.id)}
-                            title="Delete Quote"
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteQuote(q.id)}
+                              title="Delete Quote"
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -1,0 +1,943 @@
+import { User } from 'firebase/auth';
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  db,
+  WORKSPACE_ID,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  inviteKeyFromEmail,
+  OperationType,
+  handleFirestoreError,
+} from '../firebase';
+import {
+  AppDatabase,
+  CompanySettings,
+  Customer,
+  PrintAuditLog,
+  Product,
+  ProjectDocumentSuite,
+  Quotation,
+  TeamInvite,
+  UserProfile,
+} from '../types';
+import {
+  extractPhotosFromDocumentSuite,
+  extractPhotosFromQuotation,
+} from './firestorePhotos';
+import { sanitizeCompanyPhone, sanitizeCompletionTerms } from './storage';
+
+export function toValidDocId(raw: string, fallbackPrefix = 'doc'): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-]/g, '_')
+    .slice(0, 120);
+  return cleaned || `${fallbackPrefix}_${Date.now().toString(36)}`;
+}
+
+// Recursively strips undefined keys so Firestore never rejects payloads
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function clampStr(value: unknown, maxLen: number, fallback = ''): string {
+  if (value === null || value === undefined) return fallback;
+  return String(value).slice(0, maxLen);
+}
+
+function deriveInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+}
+
+export interface EnsureProfileResult {
+  approved: boolean;
+  isAdmin: boolean;
+  profile: UserProfile;
+}
+
+export async function ensureUserProfileAndApproval(
+  firebaseUser: User,
+  preferredName?: string
+): Promise<EnsureProfileResult> {
+  const uid = firebaseUser.uid;
+  const email = (firebaseUser.email || '').trim().toLowerCase();
+  const displayName = (
+    preferredName ||
+    firebaseUser.displayName ||
+    email.split('@')[0] ||
+    'Team Member'
+  )
+    .trim()
+    .slice(0, 120);
+
+  const isBootAdmin = isBootstrappedAdminEmail(email);
+
+  // 1. Ensure bootstrapped admin marker exists
+  if (isBootAdmin) {
+    const adminPath = `admins/${uid}`;
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', uid));
+      if (!adminSnap.exists()) {
+        await setDoc(doc(db, 'admins', uid), {
+          uid,
+          email,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, adminPath);
+    }
+  }
+
+  // 2. Check existing directory entry and any admin pre-approval invite
+  let dirData: Record<string, any> | null = null;
+  const dirPath = `teamDirectory/${uid}`;
+  try {
+    const dirSnap = await getDoc(doc(db, 'teamDirectory', uid));
+    if (dirSnap.exists()) {
+      dirData = dirSnap.data();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, dirPath);
+  }
+
+  let inviteData: Record<string, any> | null = null;
+  if (!isBootAdmin && email) {
+    const inviteKey = inviteKeyFromEmail(email);
+    const invitePath = `teamInvites/${inviteKey}`;
+    try {
+      const inviteSnap = await getDoc(doc(db, 'teamInvites', inviteKey));
+      if (inviteSnap.exists()) {
+        inviteData = inviteSnap.data();
+      }
+    } catch {
+      // No invite found or not yet invited — safe to continue as pending
+      inviteData = null;
+    }
+  }
+
+  const invitedApproved = Boolean(inviteData?.approved === true);
+  const resolvedName = clampStr(
+    dirData?.name || inviteData?.name || displayName,
+    120,
+    'Team Member'
+  );
+  const resolvedRole = clampStr(
+    dirData?.role || inviteData?.role || (isBootAdmin ? 'Managing Director' : 'Project Estimator'),
+    100,
+    'Project Estimator'
+  );
+  const resolvedPrefix = clampStr(
+    dirData?.quotePrefix || inviteData?.quotePrefix || (isBootAdmin ? 'AD' : deriveInitials(resolvedName)),
+    20
+  );
+  const resolvedInitials = clampStr(
+    dirData?.avatarInitials || deriveInitials(resolvedName),
+    8,
+    'U'
+  );
+  const resolvedIsAdmin = isBootAdmin || Boolean(dirData?.isAdmin === true);
+  const resolvedApproved = resolvedIsAdmin || Boolean(dirData?.approved === true) || invitedApproved;
+
+  // 3. Create or activate teamDirectory entry
+  if (!dirData) {
+    try {
+      await setDoc(doc(db, 'teamDirectory', uid), {
+        uid,
+        workspaceId: WORKSPACE_ID,
+        name: resolvedName,
+        role: resolvedRole,
+        avatarInitials: resolvedInitials,
+        quotePrefix: resolvedPrefix,
+        approved: resolvedApproved,
+        isAdmin: resolvedIsAdmin,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, dirPath);
+    }
+  } else if (!dirData.approved && resolvedApproved) {
+    try {
+      await updateDoc(doc(db, 'teamDirectory', uid), {
+        approved: true,
+        name: resolvedName,
+        role: resolvedRole,
+        quotePrefix: resolvedPrefix,
+        avatarInitials: resolvedInitials,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, dirPath);
+    }
+  }
+
+  // 4. Upsert private PII profile in /users/{uid}
+  const userPath = `users/${uid}`;
+  try {
+    const userSnap = await getDoc(doc(db, 'users', uid));
+    const nowIso = new Date().toISOString();
+    if (!userSnap.exists()) {
+      await setDoc(doc(db, 'users', uid), {
+        uid,
+        email: clampStr(email, 254),
+        phone: '',
+        name: resolvedName,
+        role: resolvedRole,
+        quotePrefix: resolvedPrefix,
+        lastLogin: nowIso,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', uid), {
+        name: resolvedName,
+        role: resolvedRole,
+        quotePrefix: resolvedPrefix,
+        lastLogin: nowIso,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+
+  return {
+    approved: resolvedApproved,
+    isAdmin: resolvedIsAdmin,
+    profile: {
+      id: uid,
+      uid,
+      name: resolvedName,
+      email,
+      role: resolvedRole,
+      avatarInitials: resolvedInitials,
+      quotePrefix: resolvedPrefix,
+      isAdmin: resolvedIsAdmin,
+      approved: resolvedApproved,
+      lastLogin: new Date().toISOString(),
+    },
+  };
+}
+
+function buildSettingsPayload(
+  settings: CompanySettings,
+  counters: { nextQuote: number; nextCustomer: number; nextContract: number }
+) {
+  return stripUndefined({
+    workspaceId: WORKSPACE_ID,
+    name: clampStr(settings.name || 'Touch of Wood Decoration Works LLC', 200),
+    logoText: clampStr(settings.logoText || 'TOW', 60),
+    logoUrl: clampStr(settings.logoUrl || '/touch_of_wood_logo.jpg', 100000),
+    phone: clampStr(sanitizeCompanyPhone(settings.phone), 60),
+    email: clampStr(settings.email || 'tow@touchofwood.ae', 254),
+    address: clampStr(settings.address || 'Musaffah ICAD, Abu Dhabi, UAE', 400),
+    trn: clampStr(settings.trn || '', 60),
+    website: clampStr(settings.website || '', 200),
+    tax: Math.min(100, Math.max(0, Number(settings.tax) || 0)),
+    currency: clampStr(settings.currency || 'AED', 16),
+    quotePrefix: clampStr(settings.quotePrefix || 'QT', 24),
+    overheadPct: Math.min(500, Math.max(0, Number(settings.overheadPct) || 0)),
+    markupPct: Math.min(500, Math.max(0, Number(settings.markupPct) || 0)),
+    completionTerms: clampStr(sanitizeCompletionTerms(settings.completionTerms), 2000),
+    paymentTerms: clampStr(settings.paymentTerms || '', 3000),
+    defaultNotes: clampStr(settings.defaultNotes || '', 6000),
+    defaultTerms: clampStr(settings.defaultTerms || '', 10000),
+    authorizedSignatoryName: clampStr(settings.authorizedSignatoryName || 'Adel', 120),
+    authorizedSignatoryTitle: clampStr(settings.authorizedSignatoryTitle || 'Managing Director', 120),
+    bankDetails: settings.bankDetails || null,
+    emailAlerts: settings.emailAlerts || null,
+    contractDefaults: settings.contractDefaults || null,
+    uaePublicHolidays: Array.isArray(settings.uaePublicHolidays)
+      ? settings.uaePublicHolidays.slice(0, 100)
+      : null,
+    nextQuote: Math.max(1, Number(counters.nextQuote) || 1),
+    nextCustomer: Math.max(1, Number(counters.nextCustomer) || 1),
+    nextContract: Math.max(1, Number(counters.nextContract) || 1),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function saveCompanySettingsToCloud(
+  settings: CompanySettings,
+  counters: { nextQuote: number; nextCustomer: number; nextContract: number }
+): Promise<void> {
+  const path = 'settings/company';
+  try {
+    await setDoc(doc(db, 'settings', 'company'), buildSettingsPayload(settings, counters));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function incrementCloudCounter(
+  field: 'nextQuote' | 'nextCustomer' | 'nextContract',
+  nextValue: number
+): Promise<void> {
+  const path = 'settings/company';
+  try {
+    await updateDoc(doc(db, 'settings', 'company'), {
+      [field]: Math.max(1, Math.floor(nextValue)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveCustomerToCloud(
+  customer: Customer,
+  ownerUid: string,
+  isNew: boolean
+): Promise<void> {
+  const docId = `cust_${Math.max(1, Math.floor(customer.id))}`;
+  const path = `customers/${docId}`;
+  try {
+    const ref = doc(db, 'customers', docId);
+    const existsSnap = isNew ? null : await getDoc(ref);
+    if (!existsSnap || !existsSnap.exists()) {
+      await setDoc(
+        ref,
+        stripUndefined({
+          id: Math.max(1, Math.floor(customer.id)),
+          workspaceId: WORKSPACE_ID,
+          ownerUid,
+          name: clampStr(customer.name, 200, 'Customer'),
+          email: clampStr(customer.email || '', 254),
+          phone: clampStr(customer.phone || '', 60),
+          address: clampStr(customer.address || '', 500),
+          trn: clampStr(customer.trn || '', 60),
+          emiratesId: clampStr(customer.emiratesId || '', 60),
+          notes: clampStr(customer.notes || '', 2000),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      await updateDoc(
+        ref,
+        stripUndefined({
+          name: clampStr(customer.name, 200, 'Customer'),
+          email: clampStr(customer.email || '', 254),
+          phone: clampStr(customer.phone || '', 60),
+          address: clampStr(customer.address || '', 500),
+          trn: clampStr(customer.trn || '', 60),
+          emiratesId: clampStr(customer.emiratesId || '', 60),
+          notes: clampStr(customer.notes || '', 2000),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCustomerFromCloud(customerId: number): Promise<void> {
+  const docId = `cust_${Math.max(1, Math.floor(customerId))}`;
+  const path = `customers/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'customers', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveProductToCloud(
+  product: Product,
+  ownerUid: string,
+  isNew: boolean
+): Promise<void> {
+  const docId = toValidDocId(product.id, 'p');
+  const path = `products/${docId}`;
+  try {
+    const ref = doc(db, 'products', docId);
+    const existsSnap = isNew ? null : await getDoc(ref);
+    if (!existsSnap || !existsSnap.exists()) {
+      await setDoc(
+        ref,
+        stripUndefined({
+          id: docId,
+          workspaceId: WORKSPACE_ID,
+          ownerUid,
+          code: clampStr(product.code || '', 80),
+          desc: clampStr(product.desc || 'Item', 500, 'Item'),
+          category: clampStr(product.category || 'General', 120),
+          unit: clampStr(product.unit || 'pcs', 40, 'pcs'),
+          price: Math.max(0, Number(product.price) || 0),
+          tax: Math.min(100, Math.max(0, Number(product.tax) || 0)),
+          notes: clampStr(product.notes || '', 1000),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else {
+      await updateDoc(
+        ref,
+        stripUndefined({
+          code: clampStr(product.code || '', 80),
+          desc: clampStr(product.desc || 'Item', 500, 'Item'),
+          category: clampStr(product.category || 'General', 120),
+          unit: clampStr(product.unit || 'pcs', 40, 'pcs'),
+          price: Math.max(0, Number(product.price) || 0),
+          tax: Math.min(100, Math.max(0, Number(product.tax) || 0)),
+          notes: clampStr(product.notes || '', 1000),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteProductFromCloud(productId: string): Promise<void> {
+  const docId = toValidDocId(productId, 'p');
+  const path = `products/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'products', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function batchReplaceProductsInCloud(
+  nextProducts: Product[],
+  existingProductIds: string[],
+  ownerUid: string,
+  mode: 'replace' | 'merge'
+): Promise<void> {
+  try {
+    const operations: Array<() => Promise<void>> = [];
+    if (mode === 'replace') {
+      const nextIdSet = new Set(nextProducts.map((p) => toValidDocId(p.id, 'p')));
+      for (const oldId of existingProductIds) {
+        if (!nextIdSet.has(oldId)) {
+          operations.push(() => deleteProductFromCloud(oldId));
+        }
+      }
+    }
+    for (const prod of nextProducts) {
+      operations.push(() => saveProductToCloud(prod, ownerUid, false));
+    }
+    // Execute in small parallel chunks to avoid bursting
+    for (let i = 0; i < operations.length; i += 10) {
+      await Promise.all(operations.slice(i, i + 10).map((fn) => fn()));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products');
+  }
+}
+
+export async function saveQuotationToCloud(
+  quote: Quotation,
+  currentUid: string,
+  currentEmail: string,
+  isAdmin: boolean
+): Promise<void> {
+  const docId = toValidDocId(quote.id, 'q');
+  const path = `quotations/${docId}`;
+  const detached = await extractPhotosFromQuotation(quote, currentUid);
+  const nowIso = new Date().toISOString();
+
+  try {
+    const ref = doc(db, 'quotations', docId);
+    const snap = await getDoc(ref);
+
+    if (!snap.exists()) {
+      const createPayload = stripUndefined({
+        id: docId,
+        workspaceId: WORKSPACE_ID,
+        ownerUid: currentUid,
+        ownerEmail: clampStr(currentEmail, 254),
+        quoteNo: clampStr(detached.quoteNo || 'QT-2026-00001', 80),
+        customerId: Number(detached.customerId) || 1,
+        customerName: clampStr(detached.customerName || '', 200),
+        project: clampStr(detached.project || '', 300),
+        address: clampStr(detached.address || '', 500),
+        date: clampStr(detached.date || '', 32),
+        validUntil: clampStr(detached.validUntil || '', 32),
+        salesPerson: clampStr(detached.salesPerson || 'Team Member', 120),
+        currency: clampStr(detached.currency || 'AED', 16),
+        notes: clampStr(detached.notes || '', 10000),
+        paymentTerms: clampStr(detached.paymentTerms || '', 5000),
+        completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
+        terms: clampStr(detached.terms || '', 12000),
+        templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
+        templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
+        scopes: (detached.scopes || []).slice(0, 150),
+        subtotal: Number(detached.subtotal) || 0,
+        vatPct: Math.min(100, Math.max(0, Number(detached.vatPct) || 0)),
+        vatAmount: Number(detached.vatAmount) || 0,
+        total: Number(detached.total) || 0,
+        status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
+          ? detached.status
+          : 'Draft',
+        createdAt: clampStr(detached.createdAt || nowIso, 64),
+        updatedAt: nowIso,
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+      await setDoc(ref, createPayload);
+    } else {
+      const updatePayload: Record<string, unknown> = {
+        customerId: Number(detached.customerId) || 1,
+        customerName: clampStr(detached.customerName || '', 200),
+        project: clampStr(detached.project || '', 300),
+        address: clampStr(detached.address || '', 500),
+        date: clampStr(detached.date || '', 32),
+        validUntil: clampStr(detached.validUntil || '', 32),
+        currency: clampStr(detached.currency || 'AED', 16),
+        notes: clampStr(detached.notes || '', 10000),
+        paymentTerms: clampStr(detached.paymentTerms || '', 5000),
+        completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
+        terms: clampStr(detached.terms || '', 12000),
+        templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
+        templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
+        scopes: (detached.scopes || []).slice(0, 150),
+        subtotal: Number(detached.subtotal) || 0,
+        vatPct: Math.min(100, Math.max(0, Number(detached.vatPct) || 0)),
+        vatAmount: Number(detached.vatAmount) || 0,
+        total: Number(detached.total) || 0,
+        status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
+          ? detached.status
+          : 'Draft',
+        updatedAt: nowIso,
+        serverUpdatedAt: serverTimestamp(),
+      };
+
+      // Only Admin can override quoteNo or salesPerson after creation
+      if (isAdmin) {
+        updatePayload.quoteNo = clampStr(detached.quoteNo || snap.data().quoteNo, 80);
+        updatePayload.salesPerson = clampStr(detached.salesPerson || snap.data().salesPerson, 120);
+      }
+
+      await updateDoc(ref, stripUndefined(updatePayload));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteQuotationFromCloud(quoteId: string): Promise<void> {
+  const docId = toValidDocId(quoteId, 'q');
+  const path = `quotations/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'quotations', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveDocumentSuiteToCloud(
+  suite: ProjectDocumentSuite,
+  currentUid: string,
+  currentEmail: string,
+  isAdmin: boolean
+): Promise<void> {
+  const docId = toValidDocId(suite.id, 'suite');
+  const path = `documentSuites/${docId}`;
+  const detached = await extractPhotosFromDocumentSuite(suite, currentUid);
+  const nowIso = new Date().toISOString();
+
+  try {
+    const ref = doc(db, 'documentSuites', docId);
+    const snap = await getDoc(ref);
+
+    if (!snap.exists()) {
+      const createPayload = stripUndefined({
+        id: docId,
+        workspaceId: WORKSPACE_ID,
+        ownerUid: currentUid,
+        ownerEmail: clampStr(currentEmail, 254),
+        linkedQuotationId: detached.linkedQuotationId
+          ? clampStr(detached.linkedQuotationId, 128)
+          : null,
+        linkedQuotationIds: Array.isArray(detached.linkedQuotationIds)
+          ? detached.linkedQuotationIds.slice(0, 50)
+          : [],
+        projectTitle: clampStr(detached.projectTitle || '', 300),
+        createdBy: clampStr(detached.createdBy || 'Team Member', 120),
+        createdAt: clampStr(detached.createdAt || nowIso, 64),
+        updatedAt: nowIso,
+        contract: detached.contract,
+        sampleConfirmations: (detached.sampleConfirmations || []).slice(0, 50),
+        variationOrders: (detached.variationOrders || []).slice(0, 100),
+        finishCertificates: (detached.finishCertificates || []).slice(0, 50),
+        progressionReports: (detached.progressionReports || []).slice(0, 100),
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+      await setDoc(ref, createPayload);
+    } else {
+      const existingData = snap.data();
+      // Preserve contractNo & locked contract terms for non-admin updates
+      const nextContract = isAdmin
+        ? detached.contract
+        : {
+            ...detached.contract,
+            contractNo: existingData?.contract?.contractNo || detached.contract.contractNo,
+            terms: {
+              ...detached.contract.terms,
+              ...(existingData?.contract?.terms
+                ? {
+                    clientSuppliedMarkupPct: existingData.contract.terms.clientSuppliedMarkupPct,
+                    additionalRevisionFee: existingData.contract.terms.additionalRevisionFee,
+                    extraSampleSessionFee: existingData.contract.terms.extraSampleSessionFee,
+                    extraCustomSampleFee: existingData.contract.terms.extraCustomSampleFee,
+                    sampleSiteDeliveryFee: existingData.contract.terms.sampleSiteDeliveryFee,
+                    postAcceptanceCalloutFee: existingData.contract.terms.postAcceptanceCalloutFee,
+                    abortedSiteVisitFee: existingData.contract.terms.abortedSiteVisitFee,
+                    factoryStorageDailyFee: existingData.contract.terms.factoryStorageDailyFee,
+                    factoryStorageFreeDays: existingData.contract.terms.factoryStorageFreeDays,
+                    voScopeCeiling: existingData.contract.terms.voScopeCeiling,
+                    warrantyYears: existingData.contract.terms.warrantyYears,
+                    cancellationFeePct: existingData.contract.terms.cancellationFeePct,
+                    liabilityCapPct: existingData.contract.terms.liabilityCapPct,
+                  }
+                : {}),
+            },
+          };
+
+      const updatePayload: Record<string, unknown> = {
+        linkedQuotationId: detached.linkedQuotationId
+          ? clampStr(detached.linkedQuotationId, 128)
+          : null,
+        linkedQuotationIds: Array.isArray(detached.linkedQuotationIds)
+          ? detached.linkedQuotationIds.slice(0, 50)
+          : [],
+        projectTitle: clampStr(detached.projectTitle || '', 300),
+        updatedAt: nowIso,
+        contract: nextContract,
+        sampleConfirmations: (detached.sampleConfirmations || []).slice(0, 50),
+        variationOrders: (detached.variationOrders || []).slice(0, 100),
+        finishCertificates: (detached.finishCertificates || []).slice(0, 50),
+        progressionReports: (detached.progressionReports || []).slice(0, 100),
+        serverUpdatedAt: serverTimestamp(),
+      };
+
+      if (isAdmin) {
+        updatePayload.createdBy = clampStr(detached.createdBy || existingData.createdBy, 120);
+      }
+
+      await updateDoc(ref, stripUndefined(updatePayload));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDocumentSuiteFromCloud(suiteId: string): Promise<void> {
+  const docId = toValidDocId(suiteId, 'suite');
+  const path = `documentSuites/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'documentSuites', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveUserDraftToCloud(
+  uid: string,
+  draft: Quotation | null
+): Promise<void> {
+  const path = `userDrafts/${uid}`;
+  try {
+    const cleanDraft = draft ? await extractPhotosFromQuotation(draft, uid) : null;
+    await setDoc(
+      doc(db, 'userDrafts', uid),
+      stripUndefined({
+        ownerUid: uid,
+        draft: cleanDraft,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function savePrintLogToCloud(
+  log: PrintAuditLog,
+  ownerUid: string
+): Promise<void> {
+  const docId = toValidDocId(log.id, 'log');
+  const path = `printLogs/${docId}`;
+  try {
+    await setDoc(
+      doc(db, 'printLogs', docId),
+      stripUndefined({
+        id: docId,
+        workspaceId: WORKSPACE_ID,
+        ownerUid,
+        timestamp: clampStr(log.timestamp || new Date().toISOString(), 64),
+        quoteNo: clampStr(log.quoteNo || 'QT', 80),
+        customerName: clampStr(log.customerName || '', 200),
+        project: clampStr(log.project || '', 300),
+        totalAmount: Number(log.totalAmount) || 0,
+        currency: clampStr(log.currency || 'AED', 16),
+        printedByUserId: clampStr(log.printedByUserId || ownerUid, 128),
+        printedByUserName: clampStr(log.printedByUserName || 'Team Member', 120),
+        printedByUserEmail: clampStr(log.printedByUserEmail || 'user@touchofwood.ae', 254),
+        actionType: log.actionType === 'pdf_download' ? 'pdf_download' : 'print',
+        emailNotificationSent: Boolean(log.emailNotificationSent),
+        emailNotificationError: log.emailNotificationError
+          ? clampStr(log.emailNotificationError, 500)
+          : null,
+        createdAt: serverTimestamp(),
+      })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveTeamInviteToCloud(invite: Omit<TeamInvite, 'id'>): Promise<void> {
+  const cleanEmail = invite.email.trim().toLowerCase();
+  const inviteId = inviteKeyFromEmail(cleanEmail);
+  const path = `teamInvites/${inviteId}`;
+  try {
+    const ref = doc(db, 'teamInvites', inviteId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        email: clampStr(cleanEmail, 254),
+        name: clampStr(invite.name || cleanEmail.split('@')[0], 120),
+        role: clampStr(invite.role || 'Project Estimator', 100),
+        quotePrefix: clampStr(invite.quotePrefix || deriveInitials(invite.name || cleanEmail), 20),
+        approved: Boolean(invite.approved),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        email: clampStr(cleanEmail, 254),
+        name: clampStr(invite.name || cleanEmail.split('@')[0], 120),
+        role: clampStr(invite.role || 'Project Estimator', 100),
+        quotePrefix: clampStr(invite.quotePrefix || deriveInitials(invite.name || cleanEmail), 20),
+        approved: Boolean(invite.approved),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteTeamInviteFromCloud(inviteId: string): Promise<void> {
+  const path = `teamInvites/${inviteId}`;
+  try {
+    await deleteDoc(doc(db, 'teamInvites', inviteId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function updateTeamMemberInCloud(
+  uid: string,
+  patch: {
+    name?: string;
+    role?: string;
+    quotePrefix?: string;
+    avatarInitials?: string;
+    approved?: boolean;
+    isAdmin?: boolean;
+  }
+): Promise<void> {
+  const path = `teamDirectory/${uid}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.name !== undefined) payload.name = clampStr(patch.name, 120, 'Team Member');
+    if (patch.role !== undefined) payload.role = clampStr(patch.role, 100, 'Project Estimator');
+    if (patch.quotePrefix !== undefined) payload.quotePrefix = clampStr(patch.quotePrefix, 20);
+    if (patch.avatarInitials !== undefined) payload.avatarInitials = clampStr(patch.avatarInitials, 8);
+    if (patch.approved !== undefined) payload.approved = Boolean(patch.approved);
+    if (patch.isAdmin !== undefined) payload.isAdmin = Boolean(patch.isAdmin);
+    await updateDoc(doc(db, 'teamDirectory', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTeamMemberFromCloud(uid: string): Promise<void> {
+  const path = `teamDirectory/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'teamDirectory', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function provisionAdminCreatedTeamMember(params: {
+  uid: string;
+  email: string;
+  name: string;
+  role: string;
+  quotePrefix: string;
+}): Promise<void> {
+  const cleanName = clampStr(params.name.trim(), 120, 'Team Member');
+  const cleanRole = clampStr(params.role.trim(), 100, 'Project Estimator');
+  const cleanEmail = clampStr(params.email.trim().toLowerCase(), 254);
+  const initials = clampStr(deriveInitials(cleanName), 8, 'U');
+  const cleanPrefix = clampStr(
+    (params.quotePrefix || initials).toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
+    20,
+    initials
+  );
+
+  const dirPath = `teamDirectory/${params.uid}`;
+  try {
+    await setDoc(doc(db, 'teamDirectory', params.uid), {
+      uid: params.uid,
+      workspaceId: WORKSPACE_ID,
+      name: cleanName,
+      role: cleanRole,
+      avatarInitials: initials,
+      quotePrefix: cleanPrefix,
+      approved: true,
+      isAdmin: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, dirPath);
+  }
+
+  const userPath = `users/${params.uid}`;
+  try {
+    await setDoc(doc(db, 'users', params.uid), {
+      uid: params.uid,
+      email: cleanEmail,
+      phone: '',
+      name: cleanName,
+      role: cleanRole,
+      quotePrefix: cleanPrefix,
+      lastLogin: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, userPath);
+  }
+}
+
+// One-time bootstrap migration for Admin when Cloud Firestore is brand new
+export async function seedInitialCloudDataIfEmpty(
+  adminUid: string,
+  adminEmail: string,
+  localDb: AppDatabase
+): Promise<boolean> {
+  const settingsRef = doc(db, 'settings', 'company');
+  try {
+    const snap = await getDoc(settingsRef);
+    if (snap.exists()) {
+      return false;
+    }
+
+    // 1. Write Company Settings & Counters
+    await saveCompanySettingsToCloud(localDb.settings, {
+      nextQuote: Math.max(1, localDb.nextQuote || 1),
+      nextCustomer: Math.max(1, localDb.nextCustomer || 1),
+      nextContract: Math.max(1, localDb.nextContract || 1),
+    });
+
+    // 2. Batch write Customers
+    const customers = localDb.customers || [];
+    for (let i = 0; i < customers.length; i += 200) {
+      const batch = writeBatch(db);
+      customers.slice(i, i + 200).forEach((c) => {
+        const docId = `cust_${Math.max(1, Math.floor(c.id))}`;
+        batch.set(
+          doc(db, 'customers', docId),
+          stripUndefined({
+            id: Math.max(1, Math.floor(c.id)),
+            workspaceId: WORKSPACE_ID,
+            ownerUid: adminUid,
+            name: clampStr(c.name, 200, 'Customer'),
+            email: clampStr(c.email || '', 254),
+            phone: clampStr(c.phone || '', 60),
+            address: clampStr(c.address || '', 500),
+            trn: clampStr(c.trn || '', 60),
+            emiratesId: clampStr(c.emiratesId || '', 60),
+            notes: clampStr(c.notes || '', 2000),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      });
+      await batch.commit();
+    }
+
+    // 3. Batch write Material & Product Library
+    const products = localDb.library || [];
+    for (let i = 0; i < products.length; i += 200) {
+      const batch = writeBatch(db);
+      products.slice(i, i + 200).forEach((p) => {
+        const docId = toValidDocId(p.id, 'p');
+        batch.set(
+          doc(db, 'products', docId),
+          stripUndefined({
+            id: docId,
+            workspaceId: WORKSPACE_ID,
+            ownerUid: adminUid,
+            code: clampStr(p.code || '', 80),
+            desc: clampStr(p.desc || 'Item', 500, 'Item'),
+            category: clampStr(p.category || 'General', 120),
+            unit: clampStr(p.unit || 'pcs', 40, 'pcs'),
+            price: Math.max(0, Number(p.price) || 0),
+            tax: Math.min(100, Math.max(0, Number(p.tax) || 0)),
+            notes: clampStr(p.notes || '', 1000),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      });
+      await batch.commit();
+    }
+
+    // 4. Migrate existing Quotations (extracting any photos into /photos/{photoId})
+    for (const q of localDb.quotes || []) {
+      await saveQuotationToCloud(q, adminUid, adminEmail, true);
+    }
+
+    // 5. Migrate existing Document Suites (extracting any photos into /photos/{photoId})
+    for (const s of localDb.documentSuites || []) {
+      await saveDocumentSuiteToCloud(s, adminUid, adminEmail, true);
+    }
+
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/company');
+  }
+}

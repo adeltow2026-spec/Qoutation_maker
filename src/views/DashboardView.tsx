@@ -1,5 +1,5 @@
 import React from 'react';
-import { Quotation, Customer, Product } from '../types';
+import { Quotation, Customer, Product, UserProfile } from '../types';
 import { formatMoney } from '../utils/formatters';
 import {
   FileText,
@@ -22,6 +22,8 @@ interface DashboardViewProps {
   products: Product[];
   draft: Quotation | null;
   currency: string;
+  currentUser?: UserProfile;
+  isAdmin?: boolean;
   onNewQuotation: () => void;
   onOpenQuote: (quote: Quotation) => void;
   onDeleteQuote: (id: string) => void;
@@ -35,6 +37,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   products,
   draft,
   currency,
+  currentUser,
+  isAdmin = false,
   onNewQuotation,
   onOpenQuote,
   onDeleteQuote,
@@ -169,6 +173,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {recentQuotes.map((q) => {
                   const cust = customers.find((c) => c.id === q.customerId);
+                  const canEdit =
+                    isAdmin ||
+                    !q.ownerUid ||
+                    q.ownerUid === currentUser?.id ||
+                    q.ownerUid === currentUser?.uid;
                   return (
                     <tr key={q.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3.5 px-4">
@@ -200,7 +209,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             onClick={() => onOpenQuote(q)}
                             className="px-2.5 py-1 text-[11px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors cursor-pointer"
                           >
-                            Open / Edit
+                            {canEdit ? 'Open / Edit' : 'View Only'}
                           </button>
                           <button
                             type="button"
@@ -210,14 +219,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteQuote(q.id)}
-                            title="Delete"
-                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteQuote(q.id)}
+                              title="Delete"
+                              className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

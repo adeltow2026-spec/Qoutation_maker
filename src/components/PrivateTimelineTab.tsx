@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
+import { auth } from '../firebase';
 import { CompanySettings, ProjectDocumentSuite, UserProfile } from '../types';
 import {
   MANAGEMENT_ADMIN_EMAIL,
@@ -65,6 +67,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | ProjectTimelineStatus>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,16 +80,38 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
     return null;
   }
 
-  const expectedPassword = currentUser.password || 'Adel@2026';
-
-  const handleVerifyPassword = (e: React.FormEvent) => {
+  const handleVerifyPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passwordInput === expectedPassword) {
-      setAuthError(null);
-      setPasswordInput('');
-      onUnlock();
-    } else {
+    if (!passwordInput.trim()) return;
+    setVerifying(true);
+    setAuthError(null);
+
+    try {
+      const fbUser = auth.currentUser;
+      const hasPasswordProvider = Boolean(
+        fbUser?.providerData?.some((p) => p.providerId === 'password')
+      );
+
+      if (fbUser && fbUser.email && hasPasswordProvider) {
+        const cred = EmailAuthProvider.credential(fbUser.email, passwordInput);
+        await reauthenticateWithCredential(fbUser, cred);
+        setPasswordInput('');
+        onUnlock();
+        return;
+      }
+
+      // Fallback for Google Sign-In sessions where no Firebase password provider is linked
+      const expectedFallback = currentUser.password || 'Adel@2026';
+      if (passwordInput === expectedFallback) {
+        setPasswordInput('');
+        onUnlock();
+      } else {
+        setAuthError('Incorrect management password. Please try again.');
+      }
+    } catch {
       setAuthError('Incorrect account password. Please enter your management account password.');
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -327,11 +352,11 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
 
             <button
               type="submit"
-              disabled={!passwordInput.trim()}
+              disabled={!passwordInput.trim() || verifying}
               className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Unlock className="w-4 h-4 text-amber-300" />
-              <span>Unlock Private Timeline Table</span>
+              <span>{verifying ? 'Verifying...' : 'Unlock Private Timeline Table'}</span>
             </button>
           </form>
         </div>
