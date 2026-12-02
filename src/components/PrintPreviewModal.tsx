@@ -146,7 +146,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           color: #0f172a !important;
           -webkit-print-color-adjust: exact !important;
           print-color-adjust: exact !important;
-          font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+          font-family: 'Candara', 'Optima', 'Calibri', 'Segoe UI', Arial, sans-serif !important;
+          font-style: normal;
         }
         #print-area {
           padding: 0 !important;

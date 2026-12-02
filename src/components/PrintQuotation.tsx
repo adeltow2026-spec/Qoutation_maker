@@ -100,18 +100,18 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
   return (
     <div
       id="print-area"
-      className="p-6 sm:p-10 bg-white text-slate-900 font-['Plus_Jakarta_Sans',sans-serif] leading-normal text-xs print:p-0"
+      className="p-6 sm:p-10 bg-white text-slate-900 font-['Candara','Optima','Calibri','Segoe_UI',Arial,sans-serif] not-italic leading-normal text-xs print:p-0"
     >
       {/* Letterhead Header */}
-      <div className="flex justify-between items-start border-b-2 border-amber-900/40 pb-5 mb-6 print-avoid-break">
-        <div className="flex items-start gap-4">
+      <div className="flex justify-between items-center gap-6 border-b-2 border-amber-900/40 pb-4 mb-6 print-avoid-break">
+        <div className="flex items-center gap-4 min-w-0">
           {/* Company Official Logo (1.6x Enlarged) */}
           {!hasLogoError && logoSrc ? (
-            <div className="h-32 w-40 sm:h-36 sm:w-44 flex-shrink-0 flex items-center justify-center p-1 bg-white overflow-hidden">
+            <div className="h-32 w-32 sm:h-36 sm:w-36 flex-shrink-0 flex items-center justify-start bg-white overflow-hidden">
               <img
                 src={logoSrc}
                 alt={settings.name || 'Touch Of Wood'}
-                className="w-full h-full object-contain"
+                className="w-full h-full object-contain object-left"
                 referrerPolicy="no-referrer"
                 onError={handleLogoError}
               />
@@ -123,15 +123,15 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
             </div>
           )}
 
-          <div>
-            <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 uppercase leading-none">
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 uppercase leading-tight">
               {settings.name || 'Touch Of Wood Decoration Works LLC'}
             </h1>
-            <p className="text-[11px] font-semibold text-amber-900 tracking-wide mt-1 uppercase">
+            <p className="text-[11px] font-semibold text-amber-900 tracking-wide mt-0.5 uppercase">
               Interior Decoration &amp; Architectural Joinery Contractor
             </p>
             {settings.trn && (
-              <div className="text-[11px] font-bold text-slate-700 mt-0.5">
+              <div className="text-[11px] font-bold text-slate-700 mt-1">
                 TRN: <span className="font-mono text-amber-950 font-black">{settings.trn}</span>
               </div>
             )}
@@ -153,7 +153,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
           <div className="inline-block px-3 py-1 bg-amber-950 text-amber-100 font-black text-xs tracking-wider uppercase rounded shadow-2xs">
             QUOTATION
           </div>
-          <div className="text-base sm:text-lg font-mono font-black text-slate-900 mt-1.5">
+          <div className="text-base sm:text-lg font-mono font-black text-slate-900 mt-1.5 leading-tight">
             {quotation.quoteNo}
           </div>
           <div className="text-[11px] text-slate-600 mt-1">
@@ -163,7 +163,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
             Valid Until: <span className="font-bold text-slate-900">{quotation.validUntil}</span>
           </div>
           {quotation.status && (
-            <div className="mt-1">
+            <div className="mt-1.5">
               <span className="inline-block px-2 py-0.5 text-[9.5px] font-extrabold uppercase rounded bg-slate-100 text-slate-700 border border-slate-200">
                 Status: {quotation.status}
               </span>
