@@ -92,22 +92,15 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
         fbUser?.providerData?.some((p) => p.providerId === 'password')
       );
 
-      if (fbUser && fbUser.email && hasPasswordProvider) {
-        const cred = EmailAuthProvider.credential(fbUser.email, passwordInput);
-        await reauthenticateWithCredential(fbUser, cred);
-        setPasswordInput('');
-        onUnlock();
+      if (!fbUser || !fbUser.email || !hasPasswordProvider) {
+        setAuthError('Please sign in with your Email & Password management account to unlock this timeline.');
         return;
       }
 
-      // Fallback for Google Sign-In sessions where no Firebase password provider is linked
-      const expectedFallback = currentUser.password || 'Adel@2026';
-      if (passwordInput === expectedFallback) {
-        setPasswordInput('');
-        onUnlock();
-      } else {
-        setAuthError('Incorrect management password. Please try again.');
-      }
+      const cred = EmailAuthProvider.credential(fbUser.email, passwordInput);
+      await reauthenticateWithCredential(fbUser, cred);
+      setPasswordInput('');
+      onUnlock();
     } catch {
       setAuthError('Incorrect account password. Please enter your management account password.');
     } finally {
@@ -260,7 +253,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
       <html>
         <head>
           <meta charset="utf-8" />
-          <title>Management Timeline Control — DocuSuit V2</title>
+          <title>Management Timeline Control — DocuSuit v2.2</title>
           <style>
             @page { size: A4 landscape; margin: 10mm; }
             body { font-family: 'Candara', 'Calibri', 'Segoe UI', Arial, sans-serif; color: #111; margin: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -279,6 +272,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
     try {
       const win = window.open('', '_blank');
       if (win) {
+        win.opener = null;
         win.document.open();
         win.document.write(html);
         win.document.close();
@@ -797,7 +791,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
                     {(settings.name || 'Touch Of Wood Decoration Works LLC').toUpperCase()} — MANAGEMENT TIMELINE EXTRACT
                   </div>
                   <div style={{ fontSize: '8.5pt', color: '#4b5563', fontStyle: 'italic', marginTop: '2px' }}>
-                    DocuSuit V2 · Confidential ({MANAGEMENT_ADMIN_EMAIL}) · Mon–Sat Working Days ({holidayDates.length} UAE public holidays excluded)
+                    DocuSuit v2.2 · Confidential ({MANAGEMENT_ADMIN_EMAIL}) · Mon–Sat Working Days ({holidayDates.length} UAE public holidays excluded)
                   </div>
                 </div>
                 <div style={{ fontSize: '8.5pt', color: '#374151', textAlign: 'right' }}>

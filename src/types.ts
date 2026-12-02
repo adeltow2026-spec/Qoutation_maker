@@ -13,6 +13,8 @@ export interface Product {
 export interface Customer {
   id: number;
   name: string;
+  customerType?: 'individual' | 'company';
+  contactPerson?: string;
   email?: string;
   phone?: string;
   address: string;
@@ -61,7 +63,6 @@ export interface UserProfile {
   role: string;
   avatarInitials?: string;
   quotePrefix?: string;
-  password?: string;
   isAdmin?: boolean;
   approved?: boolean;
   lastLogin?: string;
@@ -92,16 +93,6 @@ export interface PrintAuditLog {
   emailNotificationError?: string;
 }
 
-export interface EmailSettings {
-  smtpHost?: string;
-  smtpPort?: number;
-  smtpUser?: string;
-  smtpPass?: string;
-  smtpSecure?: boolean;
-  recipientEmail?: string; // defaults to adel.tow.2026@gmail.com
-  enableAlerts?: boolean;
-}
-
 export interface Quotation {
   id: string;
   quoteNo: string;
@@ -109,6 +100,8 @@ export interface Quotation {
   ownerEmail?: string;
   customerId: number;
   customerName?: string;
+  customerPhone?: string;
+  customerContactPerson?: string;
   project: string;
   address: string;
   date: string;
@@ -409,7 +402,6 @@ export interface CompanySettings {
   bankDetails?: BankDetails;
   defaultNotes?: string;
   defaultTerms?: string;
-  emailAlerts?: EmailSettings;
   authorizedSignatoryName?: string;
   authorizedSignatoryTitle?: string;
   contractDefaults?: Partial<ContractTermsConfig>;

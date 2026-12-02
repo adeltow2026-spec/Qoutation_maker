@@ -149,8 +149,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
           <div className="flex items-center justify-center gap-2">
             <h1 className="text-lg font-extrabold tracking-wide">DocuSuit</h1>
-            <span className="px-2 py-0.5 text-[10px] font-black tracking-wider uppercase rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">
-              V2
+            <span className="px-2 py-0.5 text-[10px] font-black tracking-wider rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">
+              v2.2
             </span>
           </div>
           <p className="text-xs text-slate-300 font-medium mt-0.5">
@@ -170,7 +170,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <div className="font-bold">Verify Your Email Address (One-Time)</div>
                 <p className="mt-1 text-amber-800 leading-relaxed">
                   A verification link was sent to <strong>{pendingUser.email}</strong>. Click the
-                  link in your inbox, then press the button below to enter DocuSuit V2.
+                  link in your inbox, then press the button below to enter DocuSuit v2.2.
                 </p>
               </div>
             </div>

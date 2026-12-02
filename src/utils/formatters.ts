@@ -1,5 +1,14 @@
 import { CategoryRowItem, ScopeCategory, ScopeItem } from '../types';
 
+export function escapeHtml(value: string | number | null | undefined): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function uid(): string {
   return 'id_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
 }
@@ -183,9 +192,9 @@ export function parsePaymentMilestones(
 
   if (!termsText || !termsText.trim()) {
     return [
-      { percent: 60, label: 'Advance Payment (Order Confirmation)', amount: safeTotal * 0.6 },
-      { percent: 30, label: 'Progress Payment (Factory Fabrication)', amount: safeTotal * 0.3 },
-      { percent: 10, label: 'Final Payment (Site Handover & Delivery)', amount: safeTotal * 0.1 },
+      { percent: 60, label: 'Advance Payment (Payable upon contract signing)', amount: safeTotal * 0.6 },
+      { percent: 30, label: 'Second Payment (Payable prior to material delivery to site)', amount: safeTotal * 0.3 },
+      { percent: 10, label: 'Final Payment (Upon issuance of the Finish Certificate)', amount: safeTotal * 0.1 },
     ];
   }
 
@@ -219,9 +228,9 @@ export function parsePaymentMilestones(
 
   if (milestones.length === 0) {
     return [
-      { percent: 60, label: 'Advance Payment (Order Confirmation)', amount: safeTotal * 0.6 },
-      { percent: 30, label: 'Progress Payment (Factory Fabrication)', amount: safeTotal * 0.3 },
-      { percent: 10, label: 'Final Payment (Site Handover & Delivery)', amount: safeTotal * 0.1 },
+      { percent: 60, label: 'Advance Payment (Payable upon contract signing)', amount: safeTotal * 0.6 },
+      { percent: 30, label: 'Second Payment (Payable prior to material delivery to site)', amount: safeTotal * 0.3 },
+      { percent: 10, label: 'Final Payment (Upon issuance of the Finish Certificate)', amount: safeTotal * 0.1 },
     ];
   }
 

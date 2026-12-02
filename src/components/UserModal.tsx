@@ -1,9 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   UserProfile,
   PrintAuditLog,
-  CompanySettings,
-  EmailSettings,
   TeamInvite,
 } from '../types';
 import {
@@ -12,15 +10,11 @@ import {
   Check,
   Plus,
   Trash2,
-  Mail,
   UserCheck,
-  Bell,
   Printer,
   History,
   LogOut,
-  Send,
   Clock,
-  ShieldAlert,
   UserPlus,
   CheckCircle2,
   Ban,
@@ -67,7 +61,6 @@ interface UserModalProps {
   teamInvites?: TeamInvite[];
   currentUserId: string;
   isAdmin?: boolean;
-  settings?: CompanySettings;
   printLogs?: PrintAuditLog[];
   onSaveUser: (user: UserProfile) => void;
   onDeleteUser: (userId: string) => void;
@@ -81,7 +74,6 @@ interface UserModalProps {
   onSendPasswordReset?: (email: string) => Promise<void>;
   onSaveInvite?: (invite: Omit<TeamInvite, 'id'>) => void;
   onDeleteInvite?: (inviteId: string) => void;
-  onSaveSettings?: (settings: CompanySettings) => void;
   onLogout?: () => void;
 }
 
@@ -92,19 +84,17 @@ export const UserModal: React.FC<UserModalProps> = ({
   teamInvites = [],
   currentUserId,
   isAdmin = false,
-  settings,
   printLogs = [],
   onSaveUser,
   onDeleteUser,
   onCreateStaffAccount,
   onSendPasswordReset,
   onDeleteInvite,
-  onSaveSettings,
   onLogout,
 }) => {
   const activeUser = users.find((u) => u.id === currentUserId) || users[0];
 
-  const [activeTab, setActiveTab] = useState<'users' | 'alerts' | 'audit'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'audit'>('users');
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [showCreateStaffForm, setShowCreateStaffForm] = useState(false);
   const [nameError, setNameError] = useState(false);
@@ -126,33 +116,6 @@ export const UserModal: React.FC<UserModalProps> = ({
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
   const [resettingEmail, setResettingEmail] = useState<string | null>(null);
-
-  // Email Alert state
-  const [emailAlerts, setEmailAlerts] = useState<EmailSettings>(() => ({
-    recipientEmail: settings?.emailAlerts?.recipientEmail || 'adel.tow.2026@gmail.com',
-    enableAlerts: settings?.emailAlerts?.enableAlerts !== false,
-    smtpHost: settings?.emailAlerts?.smtpHost || '',
-    smtpPort: settings?.emailAlerts?.smtpPort || 587,
-    smtpUser: settings?.emailAlerts?.smtpUser || '',
-    smtpPass: settings?.emailAlerts?.smtpPass || '',
-    smtpSecure: settings?.emailAlerts?.smtpSecure || false,
-  }));
-  const [isSendingTestAlert, setIsSendingTestAlert] = useState(false);
-  const [alertFeedback, setAlertFeedback] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (settings?.emailAlerts) {
-      setEmailAlerts({
-        recipientEmail: settings.emailAlerts.recipientEmail || 'adel.tow.2026@gmail.com',
-        enableAlerts: settings.emailAlerts.enableAlerts !== false,
-        smtpHost: settings.emailAlerts.smtpHost || '',
-        smtpPort: settings.emailAlerts.smtpPort || 587,
-        smtpUser: settings.emailAlerts.smtpUser || '',
-        smtpPass: settings.emailAlerts.smtpPass || '',
-        smtpSecure: settings.emailAlerts.smtpSecure || false,
-      });
-    }
-  }, [settings?.emailAlerts]);
 
   // Edit profile form state
   const [formData, setFormData] = useState<UserProfile>({
@@ -276,7 +239,7 @@ export const UserModal: React.FC<UserModalProps> = ({
 
   const handleCopyCredentials = async () => {
     if (!createdCredentials) return;
-    const text = `DocuSuit V2 Staff Login\nName: ${createdCredentials.name}\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}\nQuotation Prefix: ${createdCredentials.quotePrefix}`;
+    const text = `DocuSuit v2.2 Staff Login\nName: ${createdCredentials.name}\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}\nQuotation Prefix: ${createdCredentials.quotePrefix}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);
@@ -302,59 +265,6 @@ export const UserModal: React.FC<UserModalProps> = ({
       ...user,
       approved: !(user.approved !== false),
     });
-  };
-
-  const handleSaveAlertSettings = () => {
-    if (settings && onSaveSettings) {
-      onSaveSettings({
-        ...settings,
-        emailAlerts,
-      });
-      setAlertFeedback('Security alert configuration updated successfully.');
-      setTimeout(() => setAlertFeedback(null), 3000);
-    }
-  };
-
-  const handleSendTestAlert = async () => {
-    setIsSendingTestAlert(true);
-    setAlertFeedback(null);
-    try {
-      const res = await fetch('/api/notify-print', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          quoteNo: 'QT-TEST-2026',
-          customerName: 'Test Client Simulation',
-          project: 'Security Alert Dispatch Verification',
-          total: '25,000',
-          currency: settings?.currency || 'AED',
-          userName: activeUser?.name || 'Admin',
-          userEmail: activeUser?.email || 'adel.tow.2026@gmail.com',
-          userRole: activeUser?.role || 'Administrator',
-          action: 'print',
-          recipientEmail: emailAlerts.recipientEmail || 'adel.tow.2026@gmail.com',
-          smtpSettings: emailAlerts,
-        }),
-      });
-      const data = await res.json();
-      if (data.emailSent) {
-        setAlertFeedback(
-          'Live email successfully delivered to ' +
-            (emailAlerts.recipientEmail || 'adel.tow.2026@gmail.com')
-        );
-      } else {
-        setAlertFeedback(
-          'Test notification captured & logged to server audit trail (' +
-            (emailAlerts.recipientEmail || 'adel.tow.2026@gmail.com') +
-            ').'
-        );
-      }
-    } catch {
-      setAlertFeedback('Notification sent to server background queue.');
-    } finally {
-      setIsSendingTestAlert(false);
-      setTimeout(() => setAlertFeedback(null), 4000);
-    }
   };
 
   const pendingUsersCount = users.filter((u) => u.approved === false).length;
@@ -431,19 +341,6 @@ export const UserModal: React.FC<UserModalProps> = ({
                   {pendingUsersCount} Pending
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('alerts')}
-              className={`flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold border-b-2 transition-all cursor-pointer ${
-                activeTab === 'alerts'
-                  ? 'border-blue-600 text-blue-700 bg-white rounded-t-lg'
-                  : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              <Bell className="w-3.5 h-3.5 text-amber-600" />
-              <span>Silent Print Alerts</span>
             </button>
 
             <button
@@ -973,167 +870,7 @@ export const UserModal: React.FC<UserModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: SILENT PRINT NOTIFICATIONS */}
-          {activeTab === 'alerts' && (
-            <div className="space-y-4">
-              <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
-                <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <h4 className="font-bold text-amber-900 text-xs">
-                    Discreet Owner Notification System
-                  </h4>
-                  <p className="text-[11px] text-amber-800 leading-relaxed">
-                    Whenever any staff member or estimator clicks <strong>Print Quotation</strong> or{' '}
-                    <strong>Download PDF</strong>, an automated notification is silently dispatched to
-                    you. <strong>Your staff will not see any alerts or indicators.</strong>
-                  </p>
-                </div>
-              </div>
-
-              {alertFeedback && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold flex items-center gap-2 animate-in fade-in">
-                  <Check className="w-4 h-4 text-emerald-600" />
-                  <span>{alertFeedback}</span>
-                </div>
-              )}
-
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">
-                    Alert Recipient Email (Owner / Adel)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="email"
-                      value={emailAlerts.recipientEmail || ''}
-                      onChange={(e) =>
-                        setEmailAlerts({ ...emailAlerts, recipientEmail: e.target.value })
-                      }
-                      placeholder="adel.tow.2026@gmail.com"
-                      className="w-full pl-9 pr-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:border-blue-600 focus:outline-none"
-                    />
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  </div>
-                  <p className="text-[10px] text-slate-500 mt-1">
-                    Notifications contain the quotation number, customer, project reference, AED
-                    total, and staff name.
-                  </p>
-                </div>
-
-                <div className="pt-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={emailAlerts.enableAlerts !== false}
-                      onChange={(e) =>
-                        setEmailAlerts({ ...emailAlerts, enableAlerts: e.target.checked })
-                      }
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <span className="text-xs font-bold text-slate-800">
-                      Enable silent background alerts on all quote prints
-                    </span>
-                  </label>
-                </div>
-
-                {/* Optional SMTP Config */}
-                <div className="pt-3 border-t border-slate-200 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700">
-                      Custom SMTP Mailer Settings (Optional)
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      Leave blank to use default server transport &amp; audit logging
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                        SMTP Host
-                      </label>
-                      <input
-                        type="text"
-                        value={emailAlerts.smtpHost || ''}
-                        onChange={(e) =>
-                          setEmailAlerts({ ...emailAlerts, smtpHost: e.target.value })
-                        }
-                        placeholder="smtp.gmail.com"
-                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                        SMTP Port
-                      </label>
-                      <input
-                        type="number"
-                        value={emailAlerts.smtpPort || 587}
-                        onChange={(e) =>
-                          setEmailAlerts({
-                            ...emailAlerts,
-                            smtpPort: parseInt(e.target.value) || 587,
-                          })
-                        }
-                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                        SMTP User
-                      </label>
-                      <input
-                        type="text"
-                        value={emailAlerts.smtpUser || ''}
-                        onChange={(e) =>
-                          setEmailAlerts({ ...emailAlerts, smtpUser: e.target.value })
-                        }
-                        placeholder="your-email@gmail.com"
-                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                        SMTP App Password
-                      </label>
-                      <input
-                        type="password"
-                        value={emailAlerts.smtpPass || ''}
-                        onChange={(e) =>
-                          setEmailAlerts({ ...emailAlerts, smtpPass: e.target.value })
-                        }
-                        placeholder="App password or API key"
-                        className="w-full px-2 py-1 text-xs bg-white border border-slate-300 rounded font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200">
-                  <button
-                    type="button"
-                    disabled={isSendingTestAlert}
-                    onClick={handleSendTestAlert}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    <Send className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{isSendingTestAlert ? 'Testing Dispatch...' : 'Dispatch Test Alert'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveAlertSettings}
-                    className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Save Alert Settings</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: PRINT ACTIVITY AUDIT LOG */}
+          {/* TAB 2: PRINT ACTIVITY AUDIT LOG */}
           {activeTab === 'audit' && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">

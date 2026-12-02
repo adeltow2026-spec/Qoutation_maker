@@ -275,7 +275,7 @@ function buildSettingsPayload(
     authorizedSignatoryName: clampStr(settings.authorizedSignatoryName || 'Adel', 120),
     authorizedSignatoryTitle: clampStr(settings.authorizedSignatoryTitle || 'Managing Director', 120),
     bankDetails: settings.bankDetails || null,
-    emailAlerts: settings.emailAlerts || null,
+    emailAlerts: null,
     contractDefaults: settings.contractDefaults || null,
     uaePublicHolidays: Array.isArray(settings.uaePublicHolidays)
       ? settings.uaePublicHolidays.slice(0, 100)
@@ -332,6 +332,8 @@ export async function saveCustomerToCloud(
           workspaceId: WORKSPACE_ID,
           ownerUid,
           name: clampStr(customer.name, 200, 'Customer'),
+          customerType: customer.customerType === 'company' ? 'company' : 'individual',
+          contactPerson: clampStr(customer.contactPerson || '', 150),
           email: clampStr(customer.email || '', 254),
           phone: clampStr(customer.phone || '', 60),
           address: clampStr(customer.address || '', 500),
@@ -347,6 +349,8 @@ export async function saveCustomerToCloud(
         ref,
         stripUndefined({
           name: clampStr(customer.name, 200, 'Customer'),
+          customerType: customer.customerType === 'company' ? 'company' : 'individual',
+          contactPerson: clampStr(customer.contactPerson || '', 150),
           email: clampStr(customer.email || '', 254),
           phone: clampStr(customer.phone || '', 60),
           address: clampStr(customer.address || '', 500),
@@ -482,6 +486,8 @@ export async function saveQuotationToCloud(
         quoteNo: clampStr(detached.quoteNo || 'QT-2026-00001', 80),
         customerId: Number(detached.customerId) || 1,
         customerName: clampStr(detached.customerName || '', 200),
+        customerPhone: clampStr(detached.customerPhone || '', 60),
+        customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
         project: clampStr(detached.project || '', 300),
         address: clampStr(detached.address || '', 500),
         date: clampStr(detached.date || '', 32),
@@ -512,6 +518,8 @@ export async function saveQuotationToCloud(
       const updatePayload: Record<string, unknown> = {
         customerId: Number(detached.customerId) || 1,
         customerName: clampStr(detached.customerName || '', 200),
+        customerPhone: clampStr(detached.customerPhone || '', 60),
+        customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
         project: clampStr(detached.project || '', 300),
         address: clampStr(detached.address || '', 500),
         date: clampStr(detached.date || '', 32),

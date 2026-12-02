@@ -25,6 +25,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     return customers.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
+        (c.contactPerson && c.contactPerson.toLowerCase().includes(q)) ||
         (c.address && c.address.toLowerCase().includes(q)) ||
         (c.email && c.email.toLowerCase().includes(q)) ||
         (c.phone && c.phone.toLowerCase().includes(q)) ||
@@ -39,7 +40,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">Customer Directory</h2>
             <p className="text-xs text-slate-500">
-              Manage client companies, addresses, and tax identification numbers
+              Manage individual clients, companies, contact persons, addresses, and tax numbers
             </p>
           </div>
 
@@ -81,7 +82,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 <tr className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
                   <th className="py-3 px-4">Customer / Company</th>
                   <th className="py-3 px-4">Contact Info</th>
-                  <th className="py-3 px-4">Address</th>
+                  <th className="py-3 px-4">Address / Location</th>
                   <th className="py-3 px-4">TRN / Tax No.</th>
                   <th className="py-3 px-4 text-center">Quotes Count</th>
                   <th className="py-3 px-4 text-center">Actions</th>
@@ -98,7 +99,19 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           {c.name.slice(0, 2).toUpperCase()}
                         </div>
                         <div>
-                          <div>{c.name}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{c.name}</span>
+                            {c.customerType === 'company' && (
+                              <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.2 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded">
+                                Company
+                              </span>
+                            )}
+                          </div>
+                          {c.contactPerson && (
+                            <div className="text-[11px] text-slate-600 font-medium mt-0.5">
+                              Attn: {c.contactPerson}
+                            </div>
+                          )}
                           {c.notes && (
                             <div className="text-[11px] text-slate-400 font-normal">
                               {c.notes}

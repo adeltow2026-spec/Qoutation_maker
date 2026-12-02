@@ -1,4 +1,4 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   signInWithPopup,
@@ -15,8 +15,16 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets.readonly',
 ];
 
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-export const auth = getAuth(app);
+const DRIVE_AUTH_APP_NAME = 'docusuit-google-drive-sync';
+
+function getIsolatedDriveAuth() {
+  const existing = getApps().find((a) => a.name === DRIVE_AUTH_APP_NAME);
+  const driveApp = existing || initializeApp(firebaseConfig, DRIVE_AUTH_APP_NAME);
+  return getAuth(driveApp);
+}
+
+// Isolated secondary Auth instance so connecting/disconnecting Google Drive never disturbs the primary Email & Password session
+export const auth = getIsolatedDriveAuth();
 
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
@@ -87,11 +95,16 @@ export interface SheetTab {
   title: string;
 }
 
+function escapeDriveQueryLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
 /**
  * Searches for folders in Google Drive by name (e.g., 'library')
  */
 export async function searchDriveFolders(token: string, folderName = 'library'): Promise<DriveFolder[]> {
-  const query = encodeURIComponent(`mimeType = 'application/vnd.google-apps.folder' and name contains '${folderName}' and trashed = false`);
+  const safeFolderName = escapeDriveQueryLiteral(folderName);
+  const query = encodeURIComponent(`mimeType = 'application/vnd.google-apps.folder' and name contains '${safeFolderName}' and trashed = false`);
   const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)&pageSize=20`;
 
   const res = await fetch(url, {
@@ -113,9 +126,10 @@ export async function searchDriveFolders(token: string, folderName = 'library'):
  * Searches for Google Sheets (spreadsheets) inside a specific folder or across drive
  */
 export async function searchSpreadsheets(token: string, folderId?: string): Promise<DriveSpreadsheet[]> {
-  let queryParts = ["mimeType = 'application/vnd.google-apps.spreadsheet'", 'trashed = false'];
+  const queryParts = ["mimeType = 'application/vnd.google-apps.spreadsheet'", 'trashed = false'];
   if (folderId) {
-    queryParts.push(`'${folderId}' in parents`);
+    const safeFolderId = escapeDriveQueryLiteral(folderId);
+    queryParts.push(`'${safeFolderId}' in parents`);
   }
   const query = encodeURIComponent(queryParts.join(' and '));
   const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name,modifiedTime)&pageSize=30&orderBy=modifiedTime desc`;
@@ -139,7 +153,8 @@ export async function searchSpreadsheets(token: string, folderId?: string): Prom
  * Fetches sheet metadata (tabs/sheets) for a spreadsheet ID
  */
 export async function getSpreadsheetDetails(token: string, spreadsheetId: string): Promise<{ title: string; sheets: SheetTab[] }> {
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=properties.title,sheets.properties(sheetId,title)`;
+  const safeId = encodeURIComponent(spreadsheetId.trim());
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${safeId}?fields=properties.title,sheets.properties(sheetId,title)`;
 
   const res = await fetch(url, {
     headers: {
@@ -167,8 +182,9 @@ export async function getSpreadsheetDetails(token: string, spreadsheetId: string
  */
 export async function fetchSheetValues(token: string, spreadsheetId: string, sheetTitle: string): Promise<string[][]> {
   // Fetch full sheet tab without arbitrary limits
-  const range = encodeURIComponent(`'${sheetTitle}'`);
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`;
+  const safeId = encodeURIComponent(spreadsheetId.trim());
+  const range = encodeURIComponent(`'${sheetTitle.replace(/'/g, "''")}'`);
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${safeId}/values/${range}`;
 
   const res = await fetch(url, {
     headers: {

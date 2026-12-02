@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Quotation, CompanySettings, Customer, UserProfile, PrintAuditLog } from '../types';
 import { PrintQuotation } from './PrintQuotation';
+import { escapeHtml } from '../utils/formatters';
 import {
   Printer,
   ArrowLeft,
@@ -48,8 +49,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   const printAreaRef = useRef<HTMLDivElement>(null);
 
-  // Silent notification dispatched to Adel without staff knowing
-  const triggerSilentNotification = (actionType: 'print' | 'pdf_download') => {
+  // Record print/PDF download activity to Cloud Firestore Admin Print Audit Log
+  const recordPrintActivity = (actionType: 'print' | 'pdf_download') => {
     try {
       const now = new Date().toLocaleString('en-US', {
         timeZone: 'Asia/Dubai',
@@ -69,35 +70,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         printedByUserName: currentUser?.name || quotation.salesPerson || 'Team Member',
         printedByUserEmail: currentUser?.email || '',
         actionType,
-        emailNotificationSent: true,
+        emailNotificationSent: false,
       };
 
       if (onRecordPrintLog) {
         onRecordPrintLog(log);
       }
-
-      // Fire-and-forget silent background request
-      fetch('/api/notify-print', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          quoteNo: quotation.quoteNo,
-          customerName: quotation.customerName || customer?.name || 'Client',
-          project: quotation.project || 'Joinery & Fit-out Package',
-          total: (quotation.total || 0).toLocaleString(),
-          currency: quotation.currency || settings.currency || 'AED',
-          userName: currentUser?.name || quotation.salesPerson || 'Team Member',
-          userEmail: currentUser?.email || '',
-          userRole: currentUser?.role || 'Estimator',
-          action: actionType,
-          recipientEmail: settings.emailAlerts?.recipientEmail || 'adel.tow.2026@gmail.com',
-          smtpSettings: settings.emailAlerts,
-        }),
-      }).catch(() => {
-        // Silent catch
-      });
     } catch {
-      // Silent catch
+      // Silent catch so printing is never interrupted
     }
   };
 
@@ -181,7 +161,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // 1. Direct 1-Click PDF Download via html2pdf
   const handleDownloadPdf = async () => {
-    triggerSilentNotification('pdf_download');
+    recordPrintActivity('pdf_download');
 
     const printArea = document.getElementById('print-area');
     if (!printArea) {
@@ -245,7 +225,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         return;
       }
 
+      printWindow.opener = null;
       const styles = getDocumentStyles();
+      const safeTitle = escapeHtml(`Quotation ${quotation.quoteNo} - ${quotation.customerName || 'Client'}`);
 
       printWindow.document.open();
       printWindow.document.write(`
@@ -254,8 +236,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           <head>
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-            <base href="${window.location.origin}/" />
-            <title>Quotation ${quotation.quoteNo} - ${quotation.customerName || 'Client'}</title>
+            <base href="${escapeHtml(window.location.origin)}/" />
+            <title>${safeTitle}</title>
             <link rel="preconnect" href="https://fonts.googleapis.com">
             <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
             <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
@@ -323,7 +305,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // 3. Primary Print Handler: Intelligently handles iframe sandboxes
   const handlePrint = () => {
-    triggerSilentNotification('print');
+    recordPrintActivity('print');
 
     const isInIframe = window.self !== window.top;
 
@@ -411,7 +393,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   className="rounded border-slate-600 text-blue-600 focus:ring-0 cursor-pointer"
                 />
                 <FileCheck2 className="w-3 h-3 text-slate-400" />
-                Terms (11)
+                Terms
               </label>
 
               <label className="flex items-center gap-1.5 text-slate-300 hover:text-white cursor-pointer select-none">

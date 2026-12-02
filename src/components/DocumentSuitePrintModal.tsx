@@ -14,6 +14,7 @@ import {
   PrintSampleConfirmationDocument,
   PrintVariationOrderDocument,
 } from './PrintDocumentSuite';
+import { escapeHtml } from '../utils/formatters';
 import {
   ArrowLeft,
   Download,
@@ -205,14 +206,16 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
         setFeedback({ type: 'warning', message: 'Pop-up blocked. Please allow pop-ups or click Download PDF.' });
         return;
       }
+      win.opener = null;
+      const safeTitle = escapeHtml(`${docMeta.label} - ${docMeta.refNo}`);
       win.document.open();
       win.document.write(`
         <!DOCTYPE html>
         <html lang="en">
           <head>
             <meta charset="utf-8" />
-            <base href="${window.location.origin}/" />
-            <title>${docMeta.label} - ${docMeta.refNo}</title>
+            <base href="${escapeHtml(window.location.origin)}/" />
+            <title>${safeTitle}</title>
             ${getDocumentStyles()}
           </head>
           <body>

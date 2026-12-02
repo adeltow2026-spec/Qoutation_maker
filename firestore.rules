@@ -189,11 +189,13 @@ service cloud.firestore {
 
     function isValidCustomer(data) {
       return data.keys().hasAll(['id', 'workspaceId', 'ownerUid', 'name', 'address', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerUid', 'name', 'email', 'phone', 'address', 'trn', 'emiratesId', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'ownerUid', 'name', 'customerType', 'contactPerson', 'email', 'phone', 'address', 'trn', 'emiratesId', 'notes', 'createdAt', 'updatedAt']) &&
         data.id is number && data.id >= 1 &&
         isValidWorkspace(data) &&
         isValidId(data.ownerUid) &&
         isReqString(data, 'name', 1, 200) &&
+        (!('customerType' in data) || data.customerType == null || data.customerType in ['individual', 'company']) &&
+        isOptString(data, 'contactPerson', 150) &&
         isOptString(data, 'email', 254) &&
         isOptString(data, 'phone', 60) &&
         isReqString(data, 'address', 0, 500) &&
@@ -230,6 +232,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'quoteNo', 'customerId', 'customerName',
+          'customerPhone', 'customerContactPerson',
           'project', 'address', 'date', 'validUntil', 'salesPerson', 'currency', 'notes',
           'paymentTerms', 'completionTerms', 'terms', 'templatePhotoUrl', 'templatePhotoCaption',
           'scopes', 'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'createdAt', 'updatedAt',
@@ -242,6 +245,8 @@ service cloud.firestore {
         isReqString(data, 'quoteNo', 1, 80) &&
         data.customerId is number &&
         isOptString(data, 'customerName', 200) &&
+        isOptString(data, 'customerPhone', 60) &&
+        isOptString(data, 'customerContactPerson', 150) &&
         isReqString(data, 'project', 0, 300) &&
         isReqString(data, 'address', 0, 500) &&
         isReqString(data, 'date', 0, 32) &&
@@ -484,7 +489,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isApprovedMember() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'address', 'trn', 'emiratesId', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'customerType', 'contactPerson', 'email', 'phone', 'address', 'trn', 'emiratesId', 'notes', 'updatedAt'])
           )
         );
       allow delete: if isValidId(customerId) && (isAdmin() || (isApprovedMember() && existing().ownerUid == request.auth.uid));
@@ -539,7 +544,8 @@ service cloud.firestore {
             incoming().quoteNo == existing().quoteNo &&
             incoming().salesPerson == existing().salesPerson &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'customerId', 'customerName', 'project', 'address', 'date', 'validUntil',
+              'customerId', 'customerName', 'customerPhone', 'customerContactPerson',
+              'project', 'address', 'date', 'validUntil',
               'currency', 'notes', 'paymentTerms', 'completionTerms', 'terms',
               'templatePhotoUrl', 'templatePhotoCaption', 'scopes',
               'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'updatedAt', 'serverUpdatedAt'

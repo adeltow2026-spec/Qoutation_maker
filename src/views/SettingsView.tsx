@@ -629,7 +629,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 rows={3}
                 value={formData.paymentTerms || ''}
                 onChange={(e) => setFormData({ ...formData, paymentTerms: e.target.value })}
-                placeholder="1. 60% Advance Payment along with signed quotation & order confirmation&#10;2. 30% Upon completion of factory joinery fabrication & progressive painting&#10;3. 10% Prior to final site delivery and handover"
+                placeholder="1. 60% Advance Payment (Payable upon contract signing)&#10;2. 30% Second Payment (Payable prior to material delivery to site)&#10;3. 10% Final Payment (Upon issuance of the Finish Certificate)"
                 className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 leading-relaxed font-mono"
               />
             </div>
@@ -665,7 +665,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
 
-        {/* Standard 11 Terms & Conditions */}
+        {/* Standard Terms & Conditions */}
         <section className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
           <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
             <div className="p-2 bg-emerald-50 text-emerald-700 rounded-lg">

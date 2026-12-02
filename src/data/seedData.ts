@@ -184,7 +184,7 @@ export const INITIAL_DATABASE: AppDatabase = {
     markupPct: 40,
     completionTerms: 'The timeline will be explained in the contract.',
     paymentTerms:
-      '• 60% in advance along with the order confirmation\n• 30% progressive painting works\n• 10% progressive bill prior delivery',
+      '1. 60% Advance Payment (Payable upon contract signing)\n2. 30% Second Payment (Payable prior to material delivery to site)\n3. 10% Final Payment (Upon issuance of the Finish Certificate)',
     bankDetails: {
       accountName: 'Touch of Wood Decoration Works LLC',
       bankName: 'Wio Bank P.J.S.C.',
@@ -201,20 +201,10 @@ export const INITIAL_DATABASE: AppDatabase = {
 4. Excluded All civil works.
 5. We should have 24/7 access to the project site and our team should be allowed to work at all hours.
 6. The above proposal includes Supply and Installations.
-7. Quotation Include Only Walnut, Oak, Ash, Beech Veneer and Another Select Veneer Extra Charge as per sample.
-8. All Electrical Work Extra Charge as per Site Condition.
-9. Charging for delivery Sample and Pickup Sample (200 AED).
-10. The accountability of the approval laminate sheet is on the client. Sample has to be confirmed for this work.
-11. Please read the contract carefully.`,
-    emailAlerts: {
-      recipientEmail: 'adel.tow.2026@gmail.com',
-      enableAlerts: true,
-      smtpHost: '',
-      smtpPort: 587,
-      smtpUser: '',
-      smtpPass: '',
-      smtpSecure: false,
-    },
+7. All Electrical Work Extra Charge as per Site Condition.
+8. Charging for delivery Sample and Pickup Sample (200 AED).
+9. The accountability of the approval laminate sheet is on the client. Sample has to be confirmed for this work.
+10. Please read the contract carefully.`,
   },
   users: [
     {
@@ -224,7 +214,6 @@ export const INITIAL_DATABASE: AppDatabase = {
       phone: '+971 50 123 4567',
       role: 'Managing Estimator / Director',
       avatarInitials: 'AD',
-      password: 'Adel@2026',
       isAdmin: true,
     },
     {
@@ -234,7 +223,6 @@ export const INITIAL_DATABASE: AppDatabase = {
       phone: '+97126504708',
       role: 'Commercial Estimating Team',
       avatarInitials: 'TOW',
-      password: 'Tow@123',
       isAdmin: false,
     },
     {
@@ -244,7 +232,6 @@ export const INITIAL_DATABASE: AppDatabase = {
       phone: '+97126504708',
       role: 'Joinery & Fit-out Specialist',
       avatarInitials: 'PE',
-      password: 'Tow@123',
       isAdmin: false,
     },
   ],

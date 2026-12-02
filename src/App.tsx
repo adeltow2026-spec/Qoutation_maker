@@ -22,10 +22,11 @@ import {
   TeamInvite,
 } from './types';
 import {
-  loadDatabase,
   exportDatabaseBackup,
   sanitizeCompletionTerms,
   sanitizeCompanyPhone,
+  sanitizePaymentTerms,
+  sanitizeStandardTerms,
 } from './utils/storage';
 import {
   generateQuoteNumber,
@@ -277,15 +278,14 @@ export default function App() {
     const unsubs: Array<() => void> = [];
 
     const startListeners = async () => {
-      // One-time migration from localStorage into Firestore for Admin on first cloud boot
+      // One-time cloud bootstrap for Admin if Firestore workspace is empty
       if (isAdmin && !seededRef.current) {
         seededRef.current = true;
         try {
-          const localSnapshot = loadDatabase();
           const didSeed = await seedInitialCloudDataIfEmpty(
             firebaseUser.uid,
             firebaseUser.email || '',
-            localSnapshot
+            INITIAL_DATABASE
           );
           if (didSeed && !cancelled) {
             addToast(
@@ -313,6 +313,8 @@ export default function App() {
                 ...data,
                 phone: sanitizeCompanyPhone(data.phone),
                 completionTerms: sanitizeCompletionTerms(data.completionTerms),
+                paymentTerms: sanitizePaymentTerms(data.paymentTerms),
+                defaultTerms: sanitizeStandardTerms(data.defaultTerms),
               } as CompanySettings);
               setCounters({
                 nextQuote: Math.max(1, Number(data.nextQuote) || 1),
@@ -409,6 +411,10 @@ export default function App() {
                 return {
                   id: Number(data.id) || 1,
                   name: data.name || '',
+                  customerType: (data.customerType === 'company' ? 'company' : 'individual') as
+                    | 'individual'
+                    | 'company',
+                  contactPerson: data.contactPerson || '',
                   email: data.email || '',
                   phone: data.phone || '',
                   address: data.address || '',
@@ -490,6 +496,8 @@ export default function App() {
                   ...data,
                   id: d.id,
                   completionTerms: sanitizeCompletionTerms(data.completionTerms),
+                  paymentTerms: sanitizePaymentTerms(data.paymentTerms),
+                  terms: sanitizeStandardTerms(data.terms),
                 } as Quotation;
               })
               .sort((a, b) => {
@@ -531,7 +539,17 @@ export default function App() {
           (snap) => {
             if (snap.exists()) {
               const data = snap.data();
-              setRawDraft((data.draft as Quotation) || null);
+              const loadedDraft = (data.draft as Quotation) || null;
+              setRawDraft(
+                loadedDraft
+                  ? {
+                      ...loadedDraft,
+                      completionTerms: sanitizeCompletionTerms(loadedDraft.completionTerms),
+                      paymentTerms: sanitizePaymentTerms(loadedDraft.paymentTerms),
+                      terms: sanitizeStandardTerms(loadedDraft.terms),
+                    }
+                  : null
+              );
             } else {
               setRawDraft(null);
             }
@@ -623,19 +641,19 @@ export default function App() {
         quoteNo,
         customerId: firstCust ? firstCust.id : 1,
         customerName: firstCust ? firstCust.name : '',
+        customerPhone: firstCust ? firstCust.phone || '' : '',
+        customerContactPerson: firstCust ? firstCust.contactPerson || '' : '',
         project: 'Interior Joinery & Fit-out Package',
-        address: firstCust ? firstCust.address : '',
+        address: firstCust ? firstCust.address || '' : '',
         date: today,
         validUntil: nextMonth,
         salesPerson: currentUser.name || 'Team Member',
         currency: settings.currency || 'AED',
         notes: settings.defaultNotes || '',
-        paymentTerms:
-          settings.paymentTerms ||
-          '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+        paymentTerms: sanitizePaymentTerms(settings.paymentTerms),
         completionTerms:
           settings.completionTerms || 'The timeline will be explained in the contract.',
-        terms: settings.defaultTerms || '',
+        terms: sanitizeStandardTerms(settings.defaultTerms),
         scopes: initialScopes,
         subtotal: initialTotals.subtotal,
         vatPct: initialTotals.vatPct,
@@ -1610,7 +1628,6 @@ export default function App() {
           teamInvites={teamInvites}
           currentUserId={currentUser.id}
           isAdmin={isAdmin}
-          settings={settings}
           printLogs={printLogs}
           onSaveUser={handleSaveUser}
           onDeleteUser={handleDeleteUser}
@@ -1618,7 +1635,6 @@ export default function App() {
           onSendPasswordReset={handleSendPasswordReset}
           onSaveInvite={handleSaveInvite}
           onDeleteInvite={handleDeleteInvite}
-          onSaveSettings={handleSaveSettings}
           onLogout={handleLogout}
         />
       </div>

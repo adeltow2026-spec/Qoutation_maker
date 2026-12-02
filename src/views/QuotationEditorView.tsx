@@ -30,6 +30,11 @@ import { FormattedDescription } from '../components/FormattedDescription';
 import { InternalCostingSpreadsheet } from '../components/InternalCostingSpreadsheet';
 import { compressImageFile } from '../utils/documentSuite';
 import {
+  DEFAULT_PAYMENT_TERMS,
+  sanitizePaymentTerms,
+  sanitizeStandardTerms,
+} from '../utils/storage';
+import {
   Plus,
   Trash2,
   Package,
@@ -108,18 +113,29 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
       ? (settings.defaultNotes || DEFAULT_COMMERCIAL_CLAUSE)
       : (sourceQuote.notes ?? settings.defaultNotes ?? DEFAULT_COMMERCIAL_CLAUSE);
 
+    const matchedCustomer = customers.find((c) => c.id === sourceQuote.customerId);
+
     return {
       ...sourceQuote,
+      customerName:
+        sourceQuote.customerName !== undefined
+          ? sourceQuote.customerName
+          : matchedCustomer?.name || '',
+      customerPhone:
+        sourceQuote.customerPhone !== undefined
+          ? sourceQuote.customerPhone
+          : matchedCustomer?.phone || '',
+      customerContactPerson:
+        sourceQuote.customerContactPerson !== undefined
+          ? sourceQuote.customerContactPerson
+          : matchedCustomer?.contactPerson || '',
       notes: cleanNotes,
-      paymentTerms:
-        sourceQuote.paymentTerms ??
-        settings.paymentTerms ??
-        '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+      paymentTerms: sanitizePaymentTerms(sourceQuote.paymentTerms ?? settings.paymentTerms),
       completionTerms:
         sourceQuote.completionTerms ??
         settings.completionTerms ??
         'The timeline will be explained in the contract.',
-      terms: sourceQuote.terms ?? settings.defaultTerms ?? '',
+      terms: sanitizeStandardTerms(sourceQuote.terms ?? settings.defaultTerms),
     };
   };
 
@@ -250,7 +266,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   // Calculate live financial summary
   const totals = calculateQuotationTotals(quote.scopes, vatPct, overheadPct, markupPct);
 
-  // Update customer and auto-populate address if customer changes
+  // Update customer and always replace Name, Phone, Contact Person, and Address from selected customer (clearing empty fields)
   const handleCustomerChange = (customerId: number) => {
     if (isReadOnly) return;
     markLocalEdit();
@@ -259,7 +275,9 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
       ...prev,
       customerId,
       customerName: cust?.name || '',
-      address: cust?.address || prev.address,
+      customerPhone: cust?.phone || '',
+      customerContactPerson: cust?.contactPerson || '',
+      address: cust?.address || '',
     }));
   };
 
@@ -623,11 +641,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
         <fieldset disabled={isReadOnly} className="contents">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {/* Customer Selection */}
+          {/* Customer Selection (Directory) */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold text-slate-700">
-                Customer <span className="text-red-500">*</span>
+                Select Customer <span className="text-red-500">*</span>
               </label>
               {!isReadOnly && (
                 <button
@@ -647,6 +665,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
+                  {c.contactPerson ? ` — ${c.contactPerson}` : ''}
                 </option>
               ))}
             </select>
@@ -689,10 +708,61 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
             </select>
           </div>
 
-          {/* Address */}
+          {/* Editable Quotation Client Name */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              Client / Company Name
+            </label>
+            <input
+              type="text"
+              value={quote.customerName || ''}
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, customerName: e.target.value });
+              }}
+              placeholder="Client or company name on quotation..."
+              className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-75"
+            />
+          </div>
+
+          {/* Editable Quotation Phone Number */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              Phone Number
+            </label>
+            <input
+              type="text"
+              value={quote.customerPhone || ''}
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, customerPhone: e.target.value });
+              }}
+              placeholder="+971 50 000 0000"
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-75"
+            />
+          </div>
+
+          {/* Editable Contact Person / Attn (Optional) */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              Contact Person / Attn <span className="text-slate-400 font-normal">(Optional)</span>
+            </label>
+            <input
+              type="text"
+              value={quote.customerContactPerson || ''}
+              onChange={(e) => {
+                markLocalEdit();
+                setQuote({ ...quote, customerContactPerson: e.target.value });
+              }}
+              placeholder="e.g. Eng. Ahmed Hassan"
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-75"
+            />
+          </div>
+
+          {/* Address / Location */}
           <div className="md:col-span-2">
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Customer Billing Address
+              Address / Location
             </label>
             <textarea
               rows={2}
@@ -701,7 +771,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 markLocalEdit();
                 setQuote({ ...quote, address: e.target.value });
               }}
-              placeholder="Street address, building, city, country..."
+              placeholder="Area, villa/building, city (leave blank if not applicable)..."
               className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 resize-none disabled:opacity-75"
             />
           </div>
@@ -1247,14 +1317,12 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 markLocalEdit();
                 setQuote((prev) => ({
                   ...prev,
-                  paymentTerms:
-                    settings.paymentTerms ||
-                    '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+                  paymentTerms: sanitizePaymentTerms(settings.paymentTerms),
                   completionTerms:
                     settings.completionTerms ||
                     'The timeline will be explained in the contract.',
                   notes: settings.defaultNotes || prev.notes,
-                  terms: settings.defaultTerms || prev.terms,
+                  terms: sanitizeStandardTerms(settings.defaultTerms || prev.terms),
                 }));
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-2xs transition-colors cursor-pointer"
@@ -1378,7 +1446,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                   markLocalEdit();
                   setQuote({ ...quote, paymentTerms: e.target.value });
                 }}
-                placeholder="1. 60% Advance Payment...&#10;2. 30% Fabrication...&#10;3. 10% Delivery & Handover..."
+                placeholder="1. 60% Advance Payment (Payable upon contract signing)&#10;2. 30% Second Payment (Payable prior to material delivery to site)&#10;3. 10% Final Payment (Upon issuance of the Finish Certificate)"
                 className="w-full p-3 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-600 leading-relaxed font-mono disabled:opacity-75"
               />
               {!isReadOnly && (
@@ -1390,8 +1458,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                       markLocalEdit();
                       setQuote((prev) => ({
                         ...prev,
-                        paymentTerms:
-                          '1. 60% Advance Payment along with signed quotation & order confirmation\n2. 30% Upon completion of factory joinery fabrication & progressive painting\n3. 10% Prior to final site delivery and handover',
+                        paymentTerms: DEFAULT_PAYMENT_TERMS,
                       }));
                     }}
                     className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
@@ -1405,7 +1472,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                       setQuote((prev) => ({
                         ...prev,
                         paymentTerms:
-                          '1. 50% Advance Payment upon contract signing & shop drawing approval\n2. 40% Progressive payment upon delivery of joinery items to project site\n3. 10% Final handover and completion certificate',
+                          '1. 50% Advance Payment (Payable upon contract signing)\n2. 40% Second Payment (Payable prior to material delivery to site)\n3. 10% Final Payment (Upon issuance of the Finish Certificate)',
                       }));
                     }}
                     className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
@@ -1419,7 +1486,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                       setQuote((prev) => ({
                         ...prev,
                         paymentTerms:
-                          '1. 70% Advance Payment upon signed quotation confirmation\n2. 30% Prior to final site delivery and handover',
+                          '1. 70% Advance Payment (Payable upon contract signing)\n2. 30% Final Payment (Upon issuance of the Finish Certificate)',
                       }));
                     }}
                     className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"
@@ -1432,7 +1499,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                       markLocalEdit();
                       setQuote((prev) => ({
                         ...prev,
-                        paymentTerms: '1. 100% Advance Payment along with confirmed purchase order.',
+                        paymentTerms: '1. 100% Advance Payment (Payable upon contract signing)',
                       }));
                     }}
                     className="px-2 py-0.5 text-[10.5px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-300 font-medium cursor-pointer"

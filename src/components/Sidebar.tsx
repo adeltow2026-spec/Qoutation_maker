@@ -7,7 +7,7 @@ import {
   Package,
   BarChart3,
   Settings,
-  HardDrive,
+  Cloud,
   PanelLeftClose,
   X,
   FileSignature,
@@ -136,7 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     ? officialMainLogo
                     : logoUrl
                 }
-                alt="Touch Of Wood DocuSuit V2"
+                alt="Touch Of Wood DocuSuit v2.2"
                 className="w-full h-full object-contain"
                 referrerPolicy="no-referrer"
               />
@@ -144,8 +144,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div>
               <div className="font-extrabold text-sm tracking-wide text-white flex items-center gap-1.5 leading-tight">
                 <span>DocuSuit</span>
-                <span className="px-1.5 py-0.5 text-[9px] font-black tracking-wider uppercase rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">
-                  V2
+                <span className="px-1.5 py-0.5 text-[9px] font-black tracking-wider rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">
+                  v2.2
                 </span>
               </div>
               <p className="text-[10px] text-amber-400 font-medium leading-tight mt-0.5">Touch Of Wood LLC</p>
@@ -241,16 +241,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        {/* Storage and System Info */}
+        {/* Cloud Sync Info */}
         <div className="p-4 border-t border-slate-800/80 bg-[#071324] text-[11px] text-slate-400 space-y-2">
           <div className="flex items-center justify-between text-slate-300 font-medium">
             <span className="flex items-center gap-1.5">
-              <HardDrive className="w-3.5 h-3.5 text-blue-400" /> Storage Engine
+              <Cloud className="w-3.5 h-3.5 text-blue-400" /> Cloud Firestore
             </span>
-            <span className="text-[10px] font-mono text-emerald-400 font-bold">ACTIVE</span>
+            <span className="text-[10px] font-mono text-amber-300 font-bold">v2.2</span>
           </div>
           <p className="text-[10px] leading-relaxed text-slate-400">
-            DocuSuit V2 • Auto-saves locally with backup export &amp; shared project documentation suite.
+            DocuSuit v2.2 • Real-time Cloud Firestore sync with backup export &amp; shared project documentation suite.
           </p>
         </div>
       </aside>
