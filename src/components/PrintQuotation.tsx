@@ -101,14 +101,14 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
   return (
     <div
       id="print-area"
-      className="p-6 sm:p-10 bg-white text-slate-900 font-['Candara','Optima','Calibri','Segoe_UI',Arial,sans-serif] not-italic leading-normal text-xs print:p-0"
+      className="p-10 bg-white text-slate-900 font-['Candara','Optima','Calibri','Segoe_UI',Arial,sans-serif] not-italic leading-normal text-xs print:p-0"
     >
       {/* Letterhead Header */}
       <div className="flex justify-between items-center gap-6 border-b-2 border-amber-900/40 pb-4 mb-6 print-avoid-break">
         <div className="flex items-center gap-4 min-w-0">
           {/* Company Official Logo (1.6x Enlarged) */}
           {!hasLogoError && logoSrc ? (
-            <div className="h-32 w-32 sm:h-36 sm:w-36 flex-shrink-0 flex items-center justify-start bg-white overflow-hidden">
+            <div className="h-36 w-36 flex-shrink-0 flex items-center justify-start bg-white overflow-hidden">
               <img
                 src={logoSrc}
                 alt={settings.name || 'Touch Of Wood'}
@@ -125,7 +125,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
           )}
 
           <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 uppercase leading-tight">
+            <h1 className="text-xl font-black tracking-tight text-slate-900 uppercase leading-tight">
               {settings.name || 'Touch Of Wood Decoration Works LLC'}
             </h1>
             <p className="text-[11px] font-semibold text-amber-900 tracking-wide mt-0.5 uppercase">
@@ -154,7 +154,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
           <div className="inline-block px-3 py-1 bg-amber-950 text-amber-100 font-black text-xs tracking-wider uppercase rounded shadow-2xs">
             QUOTATION
           </div>
-          <div className="text-base sm:text-lg font-mono font-black text-slate-900 mt-1.5 leading-tight">
+          <div className="text-lg font-mono font-black text-slate-900 mt-1.5 leading-tight whitespace-nowrap">
             {quotation.quoteNo}
           </div>
           <div className="text-[11px] text-slate-600 mt-1">
@@ -207,7 +207,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
               )}
             </div>
 
-        <div className="text-right sm:text-left sm:pl-6 sm:border-l sm:border-slate-200">
+        <div className="text-left pl-6 border-l border-slate-200">
           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
             Project &amp; Commercial Reference
           </div>
@@ -256,7 +256,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
                 <tr key={scope.id || index} className="align-top print-avoid-break">
                   <td className="py-3 px-3 text-center font-bold text-slate-500">{index + 1}</td>
                   <td className="py-3 px-3">
-                    <div className="font-bold text-slate-900 text-xs sm:text-[12.5px] leading-snug">
+                    <div className="font-bold text-slate-900 text-[12.5px] leading-snug">
                       {scope.name}
                     </div>
 
@@ -306,9 +306,9 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
         return (
           <div className="mb-3.5 rounded-lg border border-slate-300 bg-slate-50/90 px-3.5 py-2.5 print-avoid-break space-y-2 shadow-2xs">
             {/* Top Row: Amount in Words (Left) and Total Calculation (Right) */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center pb-2 border-b border-slate-200">
+            <div className="grid grid-cols-12 gap-3 items-center pb-2 border-b border-slate-200">
               {/* Left Column: Total Amount in Words */}
-              <div className="sm:col-span-7 flex items-start gap-2">
+              <div className="col-span-7 flex items-start gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-500">
@@ -324,7 +324,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
               </div>
 
               {/* Right Column: Subtotal, VAT, Grand Total */}
-              <div className="sm:col-span-5 sm:pl-3.5 sm:border-l sm:border-slate-200 space-y-0.5">
+              <div className="col-span-5 pl-3.5 border-l border-slate-200 space-y-0.5">
                 <div className="flex justify-between text-[11px] text-slate-600">
                   <span>Subtotal:</span>
                   <span className="font-mono font-bold text-slate-900">
@@ -339,7 +339,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
                 </div>
                 <div className="border-t-2 border-slate-900 pt-1 mt-1 flex justify-between items-baseline font-bold text-slate-900">
                   <span className="text-[11px] uppercase tracking-wide">Grand Total:</span>
-                  <span className="text-sm sm:text-base font-mono text-amber-950 font-black">
+                  <span className="text-base font-mono text-amber-950 font-black">
                     {formatMoney(quotation.total)} {quotation.currency}
                   </span>
                 </div>
@@ -357,7 +357,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
                   <span>Calculated Milestone Amount</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   {milestones.map((m, idx) => (
                     <div
                       key={idx}
@@ -372,7 +372,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
                         </span>
                       </div>
                       <div className="text-right pt-0.5 border-t border-slate-100">
-                        <span className="font-mono font-black text-amber-950 text-[11px] sm:text-xs">
+                        <span className="font-mono font-black text-amber-950 text-xs">
                           {formatMoney(m.amount)} {quotation.currency}
                         </span>
                       </div>
@@ -418,7 +418,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
       )}
 
       {/* Project Completion Schedule & Official Bank Wire Details Dual Box */}
-      <div className={`grid ${showBankDetails ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'} gap-3 mb-3.5 print-avoid-break`}>
+      <div className={`grid ${showBankDetails ? 'grid-cols-2' : 'grid-cols-1'} gap-3 mb-3.5 print-avoid-break`}>
         {/* Project Delivery & Completion Schedule */}
         <div className="bg-amber-50/50 border border-amber-200/80 rounded-lg px-3 py-2.5 space-y-1 flex flex-col justify-between">
           <div>
@@ -487,7 +487,7 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
             <FileCheck2 className="w-3 h-3 text-slate-700" />
             Standard Terms &amp; Conditions
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-0.5 text-[8.8px] text-slate-600 leading-snug">
+          <div className="grid grid-cols-2 gap-x-5 gap-y-0.5 text-[8.8px] text-slate-600 leading-snug">
             <div className="space-y-0.5">
               {termsCol1.map((term, i) => (
                 <p key={i}>{term}</p>

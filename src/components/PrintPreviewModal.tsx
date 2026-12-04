@@ -48,6 +48,46 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   } | null>(null);
 
   const printAreaRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageWidth, setStageWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  );
+  const [sheetSize, setSheetSize] = useState<{ width: number; height: number }>({
+    width: 794,
+    height: 1123,
+  });
+
+  // Track viewport/stage width and natural unscaled A4 sheet dimensions so mobile screens scale cleanly
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    const sheetEl = printAreaRef.current;
+    if (!stageEl || !sheetEl) return;
+
+    const updateMeasurements = () => {
+      setStageWidth(stageEl.clientWidth || window.innerWidth);
+      const w = sheetEl.offsetWidth || 794;
+      const h = sheetEl.offsetHeight || 1123;
+      setSheetSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+
+    updateMeasurements();
+    const ro = new ResizeObserver(updateMeasurements);
+    ro.observe(stageEl);
+    ro.observe(sheetEl);
+    window.addEventListener('resize', updateMeasurements);
+
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateMeasurements);
+    };
+  }, [showBankDetails, showTerms, showPhotos, quotation]);
+
+  const horizontalPadding = stageWidth < 640 ? 16 : 64;
+  const availableWidth = Math.max(240, stageWidth - horizontalPadding);
+  const fitScale = Math.min(1, availableWidth / (sheetSize.width || 794));
+  const effectiveScale = fitScale * (zoom / 100);
+  const scaledWidth = Math.ceil((sheetSize.width || 794) * effectiveScale);
+  const scaledHeight = Math.ceil((sheetSize.height || 1123) * effectiveScale);
 
   // Record print/PDF download activity to Cloud Firestore Admin Print Audit Log
   const recordPrintActivity = (actionType: 'print' | 'pdf_download') => {
@@ -178,6 +218,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       message: 'Compiling high-resolution A4 PDF document...',
     });
 
+    // Temporarily remove preview scale transform so mobile PDF exports capture exact full-width A4 layout
+    const prevTransform = printAreaRef.current ? printAreaRef.current.style.transform : '';
+    if (printAreaRef.current) {
+      printAreaRef.current.style.transform = 'none';
+    }
+
     try {
       const opt = {
         margin: [8, 8, 8, 8] as [number, number, number, number],
@@ -188,6 +234,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           useCORS: true,
           letterRendering: true,
           logging: false,
+          windowWidth: 1024,
         },
         jsPDF: { unit: 'mm' as const, format: 'a4', orientation: 'portrait' as const },
         pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
@@ -206,6 +253,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         message: 'Direct PDF download encountered an issue. Try the "Print" button instead.',
       });
     } finally {
+      if (printAreaRef.current) {
+        printAreaRef.current.style.transform = prevTransform;
+      }
       setIsGeneratingPdf(false);
     }
   };
@@ -325,11 +375,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   };
 
   const handleZoomIn = () => {
-    setZoom((prev) => Math.min(prev + 15, 150));
+    setZoom((prev) => Math.min(prev + 25, fitScale < 1 ? 225 : 150));
   };
 
   const handleZoomOut = () => {
-    setZoom((prev) => Math.max(prev - 15, 60));
+    setZoom((prev) => Math.max(prev - 25, 60));
   };
 
   const handleFitScreen = () => {
@@ -338,40 +388,52 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-slate-950/85 backdrop-blur-sm overflow-y-auto print-modal-overlay"
+      className="fixed inset-0 z-50 flex flex-col bg-slate-950/90 backdrop-blur-sm overflow-hidden print-modal-overlay"
       id="print-preview-modal-overlay"
     >
-      {/* Top Preview Controls Bar (Hidden during actual print) */}
-      <div className="sticky top-0 z-20 bg-slate-900 border-b border-slate-800 text-white px-4 sm:px-6 py-3 no-print shadow-xl">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          {/* Left: Back button & Info */}
-          <div className="flex items-center gap-3">
+      {/* Top Preview Controls Bar (Pinned above scrollable paper stage; hidden during print) */}
+      <div className="shrink-0 z-20 bg-slate-900 border-b border-slate-800 text-white px-3 sm:px-6 py-2.5 sm:py-3 no-print shadow-xl">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3">
+          {/* Row 1 on mobile: Back, Quote No, and Close */}
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors cursor-pointer border border-slate-700 shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+
+              <div className="border-l border-slate-700 pl-2 sm:pl-3 min-w-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <span className="text-xs font-extrabold text-white hidden sm:inline shrink-0">
+                    Quotation Preview:
+                  </span>
+                  <span className="px-2 py-0.5 bg-amber-900/70 border border-amber-600/60 rounded font-mono font-bold text-[11px] sm:text-xs text-amber-200 whitespace-nowrap">
+                    {quotation.quoteNo}
+                  </span>
+                  <span className="text-xs text-slate-300 hidden md:inline truncate">
+                    • {customer?.name || quotation.customerName || 'Valued Client'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Mobile-only Close button on Row 1 */}
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors cursor-pointer border border-slate-700"
+              title="Close Preview (Esc)"
+              className="sm:hidden p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Back
+              <X className="w-5 h-5" />
             </button>
-
-            <div className="border-l border-slate-700 pl-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-extrabold text-white">
-                  Quotation Print Preview:
-                </span>
-                <span className="px-2 py-0.5 bg-amber-900/70 border border-amber-600/60 rounded font-mono font-bold text-xs text-amber-200">
-                  {quotation.quoteNo}
-                </span>
-                <span className="text-xs text-slate-300 hidden md:inline">
-                  • {customer?.name || quotation.customerName || 'Valued Client'}
-                </span>
-              </div>
-            </div>
           </div>
 
-          {/* Center: Document Toggles & Zoom */}
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          {/* Row 2 on mobile / Right cluster on desktop: Toggles, Zoom, Actions */}
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-3 flex-wrap">
             {/* Toggles */}
             <div className="hidden lg:flex items-center gap-3 bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700/80 text-[11px]">
               <label className="flex items-center gap-1.5 text-slate-300 hover:text-white cursor-pointer select-none">
@@ -409,7 +471,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             </div>
 
             {/* Zoom Controls */}
-            <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-0.5 text-slate-300">
+            <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-0.5 text-slate-300 shrink-0">
               <button
                 type="button"
                 onClick={handleZoomOut}
@@ -419,14 +481,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="text-[11px] font-mono px-2 select-none font-bold text-slate-200">
-                {zoom}%
+              <span className="text-[11px] font-mono px-1.5 sm:px-2 select-none font-bold text-slate-200 min-w-[40px] text-center">
+                {fitScale < 1 && zoom === 100 ? 'Fit' : `${zoom}%`}
               </span>
               <button
                 type="button"
                 onClick={handleZoomIn}
                 title="Zoom In"
-                disabled={zoom >= 150}
+                disabled={zoom >= (fitScale < 1 ? 225 : 150)}
                 className="p-1.5 hover:text-white hover:bg-slate-700 rounded transition-colors disabled:opacity-40 cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
@@ -434,60 +496,62 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               <button
                 type="button"
                 onClick={handleFitScreen}
-                title="Reset Zoom to 100%"
+                title="Fit to Screen"
                 className="p-1.5 hover:text-white hover:bg-slate-700 rounded transition-colors border-l border-slate-700 ml-0.5 cursor-pointer"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            {/* Action 1: Instant Direct Download PDF */}
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              disabled={isGeneratingPdf}
-              title="Download official PDF directly to your device"
-              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-98 rounded-lg shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50"
-            >
-              {isGeneratingPdf ? (
-                <Loader2 className="w-4 h-4 animate-spin text-white" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              <span>{isGeneratingPdf ? 'Compiling PDF...' : 'Download PDF'}</span>
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              {/* Action 1: Instant Direct Download PDF */}
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={isGeneratingPdf}
+                title="Download official PDF directly to your device"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-98 rounded-lg shadow-md shadow-emerald-600/20 transition-all cursor-pointer disabled:opacity-50"
+              >
+                {isGeneratingPdf ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-white" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                <span>{isGeneratingPdf ? 'PDF...' : 'Download PDF'}</span>
+              </button>
 
-            {/* Action 2: Browser Print Dialog */}
-            <button
-              type="button"
-              onClick={handlePrint}
-              title="Open browser print / Save as PDF dialog"
-              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-98 rounded-lg shadow-md shadow-blue-500/20 transition-all cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Print</span>
-            </button>
+              {/* Action 2: Browser Print Dialog */}
+              <button
+                type="button"
+                onClick={handlePrint}
+                title="Open browser print / Save as PDF dialog"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-98 rounded-lg shadow-md shadow-blue-500/20 transition-all cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print</span>
+              </button>
 
-            {/* Action 3: Open in clean separate tab */}
-            <button
-              type="button"
-              onClick={() => openStandalonePrintWindow(false)}
-              title="Open quotation in standalone full-screen tab"
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>New Tab</span>
-            </button>
+              {/* Action 3: Open in clean separate tab */}
+              <button
+                type="button"
+                onClick={() => openStandalonePrintWindow(false)}
+                title="Open quotation in standalone full-screen tab"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>New Tab</span>
+              </button>
 
-            {/* Close */}
-            <button
-              type="button"
-              onClick={onClose}
-              title="Close Preview (Esc)"
-              className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+              {/* Desktop Close */}
+              <button
+                type="button"
+                onClick={onClose}
+                title="Close Preview (Esc)"
+                className="hidden sm:inline-flex p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -511,8 +575,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           </div>
         )}
 
-        {/* Tip Banner */}
-        <div className="max-w-7xl mx-auto mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+        {/* Tip Banner (Desktop/Tablet only so phones maximize document area) */}
+        <div className="max-w-7xl mx-auto mt-2 pt-2 border-t border-slate-800/80 hidden sm:flex items-center justify-between text-[11px] text-slate-400">
           <div className="flex items-center gap-1.5">
             <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span>
@@ -525,25 +589,37 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         </div>
       </div>
 
-      {/* Realistic A4 Canvas Workspace Stage */}
-      <div className="p-4 sm:p-8 md:p-12 flex-1 flex justify-center items-start print-paper-stage">
+      {/* Realistic A4 Canvas Workspace Stage (Independently scrollable, scales A4 cleanly to fit phones) */}
+      <div
+        ref={stageRef}
+        className="flex-1 overflow-auto p-2 sm:p-8 md:p-10 print-paper-stage"
+      >
         <div
-          ref={printAreaRef}
           style={{
-            transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
-            transformOrigin: 'top center',
-            transition: 'transform 0.15s ease-out',
+            width: `${scaledWidth}px`,
+            height: `${scaledHeight}px`,
           }}
-          className="w-full max-w-[210mm] bg-white text-slate-900 rounded-sm shadow-2xl ring-1 ring-black/10 overflow-visible print-paper-sheet"
+          className="mx-auto relative print-paper-sizing-box"
         >
-          <PrintQuotation
-            quotation={quotation}
-            customer={customer}
-            settings={settings}
-            showBankDetails={showBankDetails}
-            showTerms={showTerms}
-            showPhotos={showPhotos}
-          />
+          <div
+            ref={printAreaRef}
+            style={{
+              width: '210mm',
+              transform: effectiveScale !== 1 ? `scale(${effectiveScale})` : undefined,
+              transformOrigin: 'top left',
+              transition: 'transform 0.15s ease-out',
+            }}
+            className="w-[210mm] min-w-[210mm] bg-white text-slate-900 rounded-sm shadow-2xl ring-1 ring-black/10 overflow-visible print-paper-sheet"
+          >
+            <PrintQuotation
+              quotation={quotation}
+              customer={customer}
+              settings={settings}
+              showBankDetails={showBankDetails}
+              showTerms={showTerms}
+              showPhotos={showPhotos}
+            />
+          </div>
         </div>
       </div>
     </div>

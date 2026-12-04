@@ -50,10 +50,49 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
   settings,
   onClose,
 }) => {
-  const [zoom, setZoom] = useState<number>(95);
+  const [zoom, setZoom] = useState<number>(100);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'info'; message: string } | null>(null);
   const printRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageWidth, setStageWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  );
+  const [sheetSize, setSheetSize] = useState<{ width: number; height: number }>({
+    width: 794,
+    height: 1123,
+  });
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    const sheetEl = printRef.current;
+    if (!stageEl || !sheetEl) return;
+
+    const updateMeasurements = () => {
+      setStageWidth(stageEl.clientWidth || window.innerWidth);
+      const w = sheetEl.offsetWidth || 794;
+      const h = sheetEl.offsetHeight || 1123;
+      setSheetSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+
+    updateMeasurements();
+    const ro = new ResizeObserver(updateMeasurements);
+    ro.observe(stageEl);
+    ro.observe(sheetEl);
+    window.addEventListener('resize', updateMeasurements);
+
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateMeasurements);
+    };
+  }, [suite, target]);
+
+  const horizontalPadding = stageWidth < 640 ? 16 : 64;
+  const availableWidth = Math.max(240, stageWidth - horizontalPadding);
+  const fitScale = Math.min(1, availableWidth / (sheetSize.width || 794));
+  const effectiveScale = fitScale * (zoom / 100);
+  const scaledWidth = Math.ceil((sheetSize.width || 794) * effectiveScale);
+  const scaledHeight = Math.ceil((sheetSize.height || 1123) * effectiveScale);
 
   const docMeta = (() => {
     if (target.type === 'contract') {
@@ -175,7 +214,7 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
         margin: [0, 0, 0, 0] as [number, number, number, number],
         filename: docMeta.filename,
         image: { type: 'jpeg' as const, quality: 0.96 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true, logging: false },
+        html2canvas: { scale: 2, useCORS: true, letterRendering: true, logging: false, windowWidth: 1024 },
         jsPDF: { unit: 'mm' as const, format: 'a4', orientation: 'portrait' as const },
         pagebreak: { mode: ['css'], after: '.a4-page-break' },
       };
@@ -252,89 +291,104 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-900/90 backdrop-blur-sm overflow-y-auto print-modal-overlay">
+    <div className="fixed inset-0 z-50 flex flex-col bg-slate-900/90 backdrop-blur-sm overflow-hidden print-modal-overlay">
       {/* Toolbar */}
-      <div className="sticky top-0 z-20 bg-slate-950 border-b border-slate-800 text-white px-4 sm:px-6 py-3 no-print shadow-xl">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      <div className="shrink-0 z-20 bg-slate-950 border-b border-slate-800 text-white px-3 sm:px-6 py-2.5 sm:py-3 no-print shadow-xl">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-3">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+              <div className="border-l border-slate-700 pl-2 sm:pl-3 text-xs truncate">
+                <span className="font-bold text-white hidden sm:inline">{docMeta.label}</span>
+                <span className="mx-2 text-slate-500 hidden sm:inline">·</span>
+                <span className="font-mono text-amber-300 font-semibold">{docMeta.refNo}</span>
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 cursor-pointer"
+              className="sm:hidden p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Back
+              <X className="w-5 h-5" />
             </button>
-            <div className="border-l border-slate-700 pl-3 text-xs">
-              <span className="font-bold text-white">{docMeta.label}</span>
-              <span className="mx-2 text-slate-500">·</span>
-              <span className="font-mono text-amber-300 font-semibold">{docMeta.refNo}</span>
-            </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-0.5 text-slate-300">
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 flex-wrap">
+            <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-0.5 text-slate-300 shrink-0">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(60, z - 15))}
+                onClick={() => setZoom((z) => Math.max(60, z - 25))}
                 disabled={zoom <= 60}
                 className="p-1.5 hover:text-white hover:bg-slate-700 rounded disabled:opacity-40 cursor-pointer"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="text-[11px] font-mono px-2 font-bold">{zoom}%</span>
+              <span className="text-[11px] font-mono px-1.5 sm:px-2 font-bold min-w-[40px] text-center">
+                {fitScale < 1 && zoom === 100 ? 'Fit' : `${zoom}%`}
+              </span>
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.min(140, z + 15))}
-                disabled={zoom >= 140}
+                onClick={() => setZoom((z) => Math.min(fitScale < 1 ? 225 : 150, z + 25))}
+                disabled={zoom >= (fitScale < 1 ? 225 : 150)}
                 className="p-1.5 hover:text-white hover:bg-slate-700 rounded disabled:opacity-40 cursor-pointer"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => setZoom(95)}
+                onClick={() => setZoom(100)}
+                title="Fit to Screen"
                 className="p-1.5 hover:text-white hover:bg-slate-700 rounded border-l border-slate-700 ml-0.5 cursor-pointer"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              disabled={isGeneratingPdf}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isGeneratingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              <span>{isGeneratingPdf ? 'Compiling PDF...' : 'Download PDF'}</span>
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={isGeneratingPdf}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isGeneratingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                <span>{isGeneratingPdf ? 'PDF...' : 'Download PDF'}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Print</span>
-            </button>
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => openPrintWindow(false)}
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg cursor-pointer"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>New Tab</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => openPrintWindow(false)}
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>New Tab</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="hidden sm:inline-flex p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -358,32 +412,43 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
         )}
       </div>
 
-      {/* A4 Paper Stage (renders discrete A4 sheets with realistic page separation on screen) */}
-      <div className="p-4 sm:p-8 flex-1 flex justify-center items-start print-paper-stage">
+      {/* A4 Paper Stage (renders discrete A4 sheets scaled cleanly to fit mobile screens) */}
+      <div
+        ref={stageRef}
+        className="flex-1 overflow-auto p-2 sm:p-8 print-paper-stage"
+      >
         <div
-          ref={printRef}
           style={{
-            transform: zoom !== 100 ? `scale(${zoom / 100})` : undefined,
-            transformOrigin: 'top center',
-            transition: 'transform 0.15s ease-out',
+            width: `${scaledWidth}px`,
+            height: `${scaledHeight}px`,
           }}
-          className="w-fit overflow-visible print-paper-sheet [&_.a4-sheet]:shadow-2xl [&_.a4-sheet]:ring-1 [&_.a4-sheet]:ring-black/15"
+          className="mx-auto relative print-paper-sizing-box"
         >
-          {target.type === 'contract' && (
-            <PrintContractDocument contract={suite.contract} settings={settings} />
-          )}
-          {target.type === 'sample' && (
-            <PrintSampleConfirmationDocument suite={suite} sample={target.doc} settings={settings} />
-          )}
-          {target.type === 'vo' && (
-            <PrintVariationOrderDocument suite={suite} vo={target.doc} settings={settings} />
-          )}
-          {target.type === 'finish' && (
-            <PrintFinishCertificateDocument suite={suite} fc={target.doc} settings={settings} />
-          )}
-          {target.type === 'progression' && (
-            <PrintProjectProgressionDocument suite={suite} report={target.doc} settings={settings} />
-          )}
+          <div
+            ref={printRef}
+            style={{
+              transform: effectiveScale !== 1 ? `scale(${effectiveScale})` : undefined,
+              transformOrigin: 'top left',
+              transition: 'transform 0.15s ease-out',
+            }}
+            className="w-fit overflow-visible print-paper-sheet [&_.a4-sheet]:shadow-2xl [&_.a4-sheet]:ring-1 [&_.a4-sheet]:ring-black/15"
+          >
+            {target.type === 'contract' && (
+              <PrintContractDocument contract={suite.contract} settings={settings} />
+            )}
+            {target.type === 'sample' && (
+              <PrintSampleConfirmationDocument suite={suite} sample={target.doc} settings={settings} />
+            )}
+            {target.type === 'vo' && (
+              <PrintVariationOrderDocument suite={suite} vo={target.doc} settings={settings} />
+            )}
+            {target.type === 'finish' && (
+              <PrintFinishCertificateDocument suite={suite} fc={target.doc} settings={settings} />
+            )}
+            {target.type === 'progression' && (
+              <PrintProjectProgressionDocument suite={suite} report={target.doc} settings={settings} />
+            )}
+          </div>
         </div>
       </div>
     </div>
