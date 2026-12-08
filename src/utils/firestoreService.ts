@@ -9,6 +9,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   WORKSPACE_ID,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -70,6 +71,26 @@ function clampStr(value: unknown, maxLen: number, fallback = ''): string {
 function safeNum(value: unknown, fallback = 0): number {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+// Per-document write serialization queue so rapid auto-save + manual Save never race
+// two concurrent setDoc() calls on the same new document (which would fail serverCreatedAt immutability)
+const docWriteQueues = new Map<string, Promise<void>>();
+
+function enqueueDocWrite<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prev = docWriteQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  docWriteQueues.set(key, tail);
+  tail.finally(() => {
+    if (docWriteQueues.get(key) === tail) {
+      docWriteQueues.delete(key);
+    }
+  });
+  return next;
 }
 
 function deriveInitials(name: string): string {
@@ -479,91 +500,119 @@ export async function saveQuotationToCloud(
 ): Promise<void> {
   const docId = toValidDocId(quote.id, 'q');
   const path = `quotations/${docId}`;
-  const detached = await extractPhotosFromQuotation(quote, currentUid);
-  const nowIso = new Date().toISOString();
+  const resolvedUid = auth.currentUser?.uid || currentUid;
+  const resolvedEmail = (auth.currentUser?.email || currentEmail || '').trim().toLowerCase();
 
-  try {
-    const ref = doc(db, 'quotations', docId);
-    const snap = await getDoc(ref);
+  return enqueueDocWrite(path, async () => {
+    const detached = await extractPhotosFromQuotation(quote, resolvedUid);
+    const nowIso = new Date().toISOString();
+    let opType: OperationType = OperationType.GET;
 
-    if (!snap.exists()) {
-      const safeEmail = clampStr(currentEmail.trim().toLowerCase(), 254);
-      const createPayload = stripUndefined({
-        id: docId,
-        workspaceId: WORKSPACE_ID,
-        ownerUid: currentUid,
-        ownerEmail: safeEmail,
-        quoteNo: clampStr(detached.quoteNo || 'QT-2026-00001', 80),
-        customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
-        customerName: clampStr(detached.customerName || '', 200),
-        customerPhone: clampStr(detached.customerPhone || '', 60),
-        customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
-        project: clampStr(detached.project || '', 300),
-        address: clampStr(detached.address || '', 500),
-        date: clampStr(detached.date || '', 32),
-        validUntil: clampStr(detached.validUntil || '', 32),
-        salesPerson: clampStr(detached.salesPerson || 'Team Member', 120),
-        currency: clampStr(detached.currency || 'AED', 16),
-        notes: clampStr(detached.notes || '', 10000),
-        paymentTerms: clampStr(detached.paymentTerms || '', 5000),
-        completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
-        terms: clampStr(detached.terms || '', 12000),
-        templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
-        templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
-        scopes: (detached.scopes || []).slice(0, 150),
-        subtotal: safeNum(detached.subtotal, 0),
-        vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
-        vatAmount: safeNum(detached.vatAmount, 0),
-        total: safeNum(detached.total, 0),
-        status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
-          ? detached.status
-          : 'Draft',
-        createdAt: clampStr(detached.createdAt || nowIso, 64),
-        updatedAt: nowIso,
-        serverCreatedAt: serverTimestamp(),
-        serverUpdatedAt: serverTimestamp(),
-      });
-      await setDoc(ref, createPayload);
-    } else {
-      const updatePayload: Record<string, unknown> = {
-        customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
-        customerName: clampStr(detached.customerName || '', 200),
-        customerPhone: clampStr(detached.customerPhone || '', 60),
-        customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
-        project: clampStr(detached.project || '', 300),
-        address: clampStr(detached.address || '', 500),
-        date: clampStr(detached.date || '', 32),
-        validUntil: clampStr(detached.validUntil || '', 32),
-        currency: clampStr(detached.currency || 'AED', 16),
-        notes: clampStr(detached.notes || '', 10000),
-        paymentTerms: clampStr(detached.paymentTerms || '', 5000),
-        completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
-        terms: clampStr(detached.terms || '', 12000),
-        templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
-        templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
-        scopes: (detached.scopes || []).slice(0, 150),
-        subtotal: safeNum(detached.subtotal, 0),
-        vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
-        vatAmount: safeNum(detached.vatAmount, 0),
-        total: safeNum(detached.total, 0),
-        status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
-          ? detached.status
-          : 'Draft',
-        quoteNo: clampStr(detached.quoteNo || snap.data().quoteNo, 80),
-        updatedAt: nowIso,
-        serverUpdatedAt: serverTimestamp(),
+    try {
+      const ref = doc(db, 'quotations', docId);
+      const snap = await getDoc(ref);
+
+      const buildUpdatePayload = (existingData: Record<string, any>): Record<string, unknown> => {
+        const updatePayload: Record<string, unknown> = {
+          customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
+          customerName: clampStr(detached.customerName || '', 200),
+          customerPhone: clampStr(detached.customerPhone || '', 60),
+          customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
+          project: clampStr(detached.project || '', 300),
+          address: clampStr(detached.address || '', 500),
+          date: clampStr(detached.date || '', 32),
+          validUntil: clampStr(detached.validUntil || '', 32),
+          currency: clampStr((detached.currency || 'AED').trim() || 'AED', 16),
+          notes: clampStr(detached.notes || '', 10000),
+          paymentTerms: clampStr(detached.paymentTerms || '', 5000),
+          completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
+          terms: clampStr(detached.terms || '', 12000),
+          templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
+          templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
+          scopes: (detached.scopes || []).slice(0, 150),
+          subtotal: safeNum(detached.subtotal, 0),
+          vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
+          vatAmount: safeNum(detached.vatAmount, 0),
+          total: safeNum(detached.total, 0),
+          status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
+            ? detached.status
+            : 'Draft',
+          quoteNo: clampStr(
+            (detached.quoteNo || '').trim() || existingData?.quoteNo || 'QT-2026-00001',
+            80
+          ),
+          updatedAt: nowIso,
+          serverUpdatedAt: serverTimestamp(),
+        };
+
+        // Only Admin can override salesPerson after creation
+        if (isAdmin) {
+          updatePayload.salesPerson = clampStr(
+            (detached.salesPerson || '').trim() || existingData?.salesPerson || 'Team Member',
+            120
+          );
+        }
+        return updatePayload;
       };
 
-      // Only Admin can override salesPerson after creation
-      if (isAdmin) {
-        updatePayload.salesPerson = clampStr(detached.salesPerson || snap.data().salesPerson, 120);
+      if (!snap.exists()) {
+        opType = OperationType.CREATE;
+        const safeEmail = clampStr(resolvedEmail, 254);
+        const createPayload = stripUndefined({
+          id: docId,
+          workspaceId: WORKSPACE_ID,
+          ownerUid: resolvedUid,
+          ownerEmail: safeEmail,
+          quoteNo: clampStr((detached.quoteNo || '').trim() || 'QT-2026-00001', 80),
+          customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
+          customerName: clampStr(detached.customerName || '', 200),
+          customerPhone: clampStr(detached.customerPhone || '', 60),
+          customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
+          project: clampStr(detached.project || '', 300),
+          address: clampStr(detached.address || '', 500),
+          date: clampStr(detached.date || '', 32),
+          validUntil: clampStr(detached.validUntil || '', 32),
+          salesPerson: clampStr((detached.salesPerson || '').trim() || 'Team Member', 120),
+          currency: clampStr((detached.currency || 'AED').trim() || 'AED', 16),
+          notes: clampStr(detached.notes || '', 10000),
+          paymentTerms: clampStr(detached.paymentTerms || '', 5000),
+          completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
+          terms: clampStr(detached.terms || '', 12000),
+          templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
+          templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
+          scopes: (detached.scopes || []).slice(0, 150),
+          subtotal: safeNum(detached.subtotal, 0),
+          vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
+          vatAmount: safeNum(detached.vatAmount, 0),
+          total: safeNum(detached.total, 0),
+          status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
+            ? detached.status
+            : 'Draft',
+          createdAt: clampStr(detached.createdAt || nowIso, 64),
+          updatedAt: nowIso,
+          serverCreatedAt: serverTimestamp(),
+          serverUpdatedAt: serverTimestamp(),
+        });
+        try {
+          await setDoc(ref, createPayload);
+        } catch (createErr) {
+          // If the doc already existed on the server (e.g. from another tab), switch cleanly to updateDoc
+          const checkSnap = await getDoc(ref).catch(() => null);
+          if (checkSnap && checkSnap.exists()) {
+            opType = OperationType.UPDATE;
+            await updateDoc(ref, stripUndefined(buildUpdatePayload(checkSnap.data())));
+          } else {
+            throw createErr;
+          }
+        }
+      } else {
+        opType = OperationType.UPDATE;
+        await updateDoc(ref, stripUndefined(buildUpdatePayload(snap.data())));
       }
-
-      await updateDoc(ref, stripUndefined(updatePayload));
+    } catch (error) {
+      handleFirestoreError(error, opType, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  });
 }
 
 export async function deleteQuotationFromCloud(quoteId: string): Promise<void> {
@@ -584,107 +633,128 @@ export async function saveDocumentSuiteToCloud(
 ): Promise<void> {
   const docId = toValidDocId(suite.id, 'suite');
   const path = `documentSuites/${docId}`;
-  const detached = await extractPhotosFromDocumentSuite(suite, currentUid);
-  const nowIso = new Date().toISOString();
+  const resolvedUid = auth.currentUser?.uid || currentUid;
+  const resolvedEmail = (auth.currentUser?.email || currentEmail || '').trim().toLowerCase();
 
-  try {
-    const ref = doc(db, 'documentSuites', docId);
-    const snap = await getDoc(ref);
+  return enqueueDocWrite(path, async () => {
+    const detached = await extractPhotosFromDocumentSuite(suite, resolvedUid);
+    const nowIso = new Date().toISOString();
+    let opType: OperationType = OperationType.GET;
 
-    if (!snap.exists()) {
-      const safeEmail = clampStr(currentEmail.trim().toLowerCase(), 254);
-      const createPayload = stripUndefined({
-        id: docId,
-        workspaceId: WORKSPACE_ID,
-        ownerUid: currentUid,
-        ownerEmail: safeEmail,
-        linkedQuotationId: detached.linkedQuotationId
-          ? clampStr(detached.linkedQuotationId, 128)
-          : null,
-        linkedQuotationIds: Array.isArray(detached.linkedQuotationIds)
-          ? detached.linkedQuotationIds.slice(0, 50)
-          : [],
-        projectTitle: clampStr(detached.projectTitle || '', 300),
-        createdBy: clampStr(detached.createdBy || 'Team Member', 120),
-        createdAt: clampStr(detached.createdAt || nowIso, 64),
-        updatedAt: nowIso,
-        contract: detached.contract,
-        sampleConfirmations: (detached.sampleConfirmations || []).slice(0, 50),
-        variationOrders: (detached.variationOrders || []).slice(0, 100),
-        finishCertificates: (detached.finishCertificates || []).slice(0, 50),
-        progressionReports: (detached.progressionReports || []).slice(0, 100),
-        serverCreatedAt: serverTimestamp(),
-        serverUpdatedAt: serverTimestamp(),
-      });
-      await setDoc(ref, createPayload);
-    } else {
-      const existingData = snap.data();
-      // Preserve locked contract terms (fixed fees & warranty) for non-admin updates,
-      // while allowing owners to edit their own contractNo & client details
-      const existingTerms = existingData?.contract?.terms || {};
-      const lockedTermKeys = [
-        'clientSuppliedMarkupPct',
-        'additionalRevisionFee',
-        'extraSampleSessionFee',
-        'extraCustomSampleFee',
-        'sampleSiteDeliveryFee',
-        'postAcceptanceCalloutFee',
-        'abortedSiteVisitFee',
-        'factoryStorageDailyFee',
-        'factoryStorageFreeDays',
-        'voScopeCeiling',
-        'warrantyYears',
-        'cancellationFeePct',
-        'liabilityCapPct',
-      ] as const;
+    try {
+      const ref = doc(db, 'documentSuites', docId);
+      const snap = await getDoc(ref);
 
-      const preservedLockedTerms: Record<string, unknown> = {};
-      for (const key of lockedTermKeys) {
-        if (existingTerms[key] !== undefined) {
-          preservedLockedTerms[key] = existingTerms[key];
+      const buildUpdatePayload = (existingData: Record<string, any>): Record<string, unknown> => {
+        const existingTerms = existingData?.contract?.terms || {};
+        const lockedTermKeys = [
+          'clientSuppliedMarkupPct',
+          'additionalRevisionFee',
+          'extraSampleSessionFee',
+          'extraCustomSampleFee',
+          'sampleSiteDeliveryFee',
+          'postAcceptanceCalloutFee',
+          'abortedSiteVisitFee',
+          'factoryStorageDailyFee',
+          'factoryStorageFreeDays',
+          'voScopeCeiling',
+          'warrantyYears',
+          'cancellationFeePct',
+          'liabilityCapPct',
+        ] as const;
+
+        const preservedLockedTerms: Record<string, unknown> = {};
+        for (const key of lockedTermKeys) {
+          if (existingTerms[key] !== undefined) {
+            preservedLockedTerms[key] = existingTerms[key];
+          }
         }
-      }
 
-      const nextContract = isAdmin
-        ? detached.contract
-        : {
-            ...detached.contract,
-            contractNo: clampStr(
-              detached.contract.contractNo || existingData?.contract?.contractNo || '',
-              80
-            ),
-            terms: {
-              ...detached.contract.terms,
-              ...preservedLockedTerms,
-            },
-          };
+        const nextContract = isAdmin
+          ? detached.contract
+          : {
+              ...detached.contract,
+              contractNo: clampStr(
+                detached.contract.contractNo || existingData?.contract?.contractNo || '',
+                80
+              ),
+              terms: {
+                ...detached.contract.terms,
+                ...preservedLockedTerms,
+              },
+            };
 
-      const updatePayload: Record<string, unknown> = {
-        linkedQuotationId: detached.linkedQuotationId
-          ? clampStr(detached.linkedQuotationId, 128)
-          : null,
-        linkedQuotationIds: Array.isArray(detached.linkedQuotationIds)
-          ? detached.linkedQuotationIds.slice(0, 50)
-          : [],
-        projectTitle: clampStr(detached.projectTitle || '', 300),
-        updatedAt: nowIso,
-        contract: nextContract,
-        sampleConfirmations: (detached.sampleConfirmations || []).slice(0, 50),
-        variationOrders: (detached.variationOrders || []).slice(0, 100),
-        finishCertificates: (detached.finishCertificates || []).slice(0, 50),
-        progressionReports: (detached.progressionReports || []).slice(0, 100),
-        serverUpdatedAt: serverTimestamp(),
+        const updatePayload: Record<string, unknown> = {
+          linkedQuotationId: detached.linkedQuotationId
+            ? clampStr(detached.linkedQuotationId, 128)
+            : null,
+          linkedQuotationIds: Array.isArray(detached.linkedQuotationIds)
+            ? detached.linkedQuotationIds.slice(0, 50)
+            : [],
+          projectTitle: clampStr(detached.projectTitle || '', 300),
+          updatedAt: nowIso,
+          contract: nextContract,
+          sampleConfirmations: (detached.sampleConfirmations || []).slice(0, 50),
+          variationOrders: (detached.variationOrders || []).slice(0, 100),
+          finishCertificates: (detached.finishCertificates || []).slice(0, 50),
+          progressionReports: (detached.progressionReports || []).slice(0, 100),
+          serverUpdatedAt: serverTimestamp(),
+        };
+
+        if (isAdmin) {
+          updatePayload.createdBy = clampStr(
+            (detached.createdBy || '').trim() || existingData?.createdBy || 'Team Member',
+            120
+          );
+        }
+        return updatePayload;
       };
 
-      if (isAdmin) {
-        updatePayload.createdBy = clampStr(detached.createdBy || existingData.createdBy, 120);
+      if (!snap.exists()) {
+        opType = OperationType.CREATE;
+        const safeEmail = clampStr(resolvedEmail, 254);
+        const createPayload = stripUndefined({
+          id: docId,
+          workspaceId: WORKSPACE_ID,
+          ownerUid: resolvedUid,
+          ownerEmail: safeEmail,
+          linkedQuotationId: detached.linkedQuotationId
+            ? clampStr(detached.linkedQuotationId, 128)
+            : null,
+          linkedQuotationIds: Array.isArray(detached.linkedQuotationIds)
+            ? detached.linkedQuotationIds.slice(0, 50)
+            : [],
+          projectTitle: clampStr(detached.projectTitle || '', 300),
+          createdBy: clampStr((detached.createdBy || '').trim() || 'Team Member', 120),
+          createdAt: clampStr(detached.createdAt || nowIso, 64),
+          updatedAt: nowIso,
+          contract: detached.contract,
+          sampleConfirmations: (detached.sampleConfirmations || []).slice(0, 50),
+          variationOrders: (detached.variationOrders || []).slice(0, 100),
+          finishCertificates: (detached.finishCertificates || []).slice(0, 50),
+          progressionReports: (detached.progressionReports || []).slice(0, 100),
+          serverCreatedAt: serverTimestamp(),
+          serverUpdatedAt: serverTimestamp(),
+        });
+        try {
+          await setDoc(ref, createPayload);
+        } catch (createErr) {
+          const checkSnap = await getDoc(ref).catch(() => null);
+          if (checkSnap && checkSnap.exists()) {
+            opType = OperationType.UPDATE;
+            await updateDoc(ref, stripUndefined(buildUpdatePayload(checkSnap.data())));
+          } else {
+            throw createErr;
+          }
+        }
+      } else {
+        opType = OperationType.UPDATE;
+        await updateDoc(ref, stripUndefined(buildUpdatePayload(snap.data())));
       }
-
-      await updateDoc(ref, stripUndefined(updatePayload));
+    } catch (error) {
+      handleFirestoreError(error, opType, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  });
 }
 
 export async function deleteDocumentSuiteFromCloud(suiteId: string): Promise<void> {

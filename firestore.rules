@@ -57,9 +57,12 @@ service cloud.firestore {
 
     function isApprovedMember() {
       return isAdmin() || (
-        isVerified() &&
-        exists(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)).data.approved == true
+        isVerified() && (
+          (
+            exists(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)).data.approved == true
+          ) || hasApprovedInvite()
+        )
       );
     }
 

@@ -187,7 +187,10 @@ export default function App() {
         if (parsed?.error) {
           const msg = String(parsed.error);
           if (msg.toLowerCase().includes('permission')) {
-            return `${fallback} (Permission denied on ${parsed.path || 'cloud record'})`;
+            const op = parsed.operationType ? `${parsed.operationType} ` : '';
+            const ver =
+              parsed.authInfo?.emailVerified === false ? ' [email not verified in token]' : '';
+            return `${fallback} (Permission denied on ${op}${parsed.path || 'cloud record'}${ver})`;
           }
           return `${fallback} (${msg.slice(0, 110)})`;
         }

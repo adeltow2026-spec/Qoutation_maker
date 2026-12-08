@@ -60,6 +60,7 @@ async function ensureWithinPhotoLimit(dataUrl: string): Promise<string> {
 // Local memory cache to avoid redundant uploads of already-persisted photos
 const uploadedPhotoIdByDataHash = new Map<string, string>();
 const localPhotoDataById = new Map<string, string>();
+const inFlightPhotoUploads = new Map<string, Promise<string>>();
 
 export function registerCachedPhoto(photoId: string, dataUrl: string): void {
   localPhotoDataById.set(photoId, dataUrl);
@@ -85,30 +86,51 @@ export async function uploadPhotoIfNeeded(
   }
 
   const photoId = `ph_${hash}_${safeDataUrl.length.toString(36)}`;
-  const path = `photos/${photoId}`;
+  const existingPromise = inFlightPhotoUploads.get(photoId);
+  if (existingPromise) {
+    return existingPromise;
+  }
 
-  try {
-    const photoRef = doc(db, 'photos', photoId);
-    const existing = await getDoc(photoRef);
-    if (existing.exists()) {
+  const path = `photos/${photoId}`;
+  const uploadTask = (async (): Promise<string> => {
+    try {
+      const photoRef = doc(db, 'photos', photoId);
+      const existing = await getDoc(photoRef);
+      if (existing.exists()) {
+        registerCachedPhoto(photoId, safeDataUrl);
+        return `${PHOTO_REF_PREFIX}${photoId}`;
+      }
+
+      await setDoc(photoRef, {
+        id: photoId,
+        workspaceId: WORKSPACE_ID,
+        ownerUid,
+        dataUrl: safeDataUrl,
+        fileName: (fileName || 'photo.jpg').slice(0, 240),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       registerCachedPhoto(photoId, safeDataUrl);
       return `${PHOTO_REF_PREFIX}${photoId}`;
+    } catch (error) {
+      // If another device/tab created the exact same deterministic photoId concurrently, reuse it
+      try {
+        const retrySnap = await getDoc(doc(db, 'photos', photoId));
+        if (retrySnap.exists()) {
+          registerCachedPhoto(photoId, safeDataUrl);
+          return `${PHOTO_REF_PREFIX}${photoId}`;
+        }
+      } catch {
+        // Ignore retry check error and report original failure
+      }
+      handleFirestoreError(error, OperationType.CREATE, path);
+    } finally {
+      inFlightPhotoUploads.delete(photoId);
     }
+  })();
 
-    await setDoc(photoRef, {
-      id: photoId,
-      workspaceId: WORKSPACE_ID,
-      ownerUid,
-      dataUrl: safeDataUrl,
-      fileName: (fileName || 'photo.jpg').slice(0, 240),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    registerCachedPhoto(photoId, safeDataUrl);
-    return `${PHOTO_REF_PREFIX}${photoId}`;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  inFlightPhotoUploads.set(photoId, uploadTask);
+  return uploadTask;
 }
 
 export function resolvePhotoUrl(

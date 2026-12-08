@@ -532,20 +532,34 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   // Automatic background save to Cloud Firestore whenever editable fields change
   const autoSaveCallbackRef = useRef(onAutoSaveQuotation);
   autoSaveCallbackRef.current = onAutoSaveQuotation;
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (isReadOnly || !hasLocalEditsRef.current) return;
-    const timer = setTimeout(() => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
       const payload = getCurrentQuotationPayload();
       lastRemoteUpdatedAtRef.current = payload.updatedAt;
       hasLocalEditsRef.current = false;
       autoSaveCallbackRef.current(payload);
     }, 750);
-    return () => clearTimeout(timer);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
   }, [quote, salesPersonMode, salesPersonCustom, overheadPct, markupPct, isReadOnly]);
 
   const handleManualSave = async () => {
     if (isReadOnly || isSaving) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     setIsSaving(true);
     setJustSaved(false);
     const payload = getCurrentQuotationPayload();
@@ -565,6 +579,10 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   const handlePrint = () => {
     const payload = getCurrentQuotationPayload();
     if (!isReadOnly && hasLocalEditsRef.current) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
       lastRemoteUpdatedAtRef.current = payload.updatedAt;
       hasLocalEditsRef.current = false;
       void onAutoSaveQuotation(payload, false);
