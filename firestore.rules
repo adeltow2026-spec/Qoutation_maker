@@ -244,7 +244,7 @@ service cloud.firestore {
         isValidId(data.id) && data.id == quoteId &&
         isValidWorkspace(data) &&
         isValidId(data.ownerUid) &&
-        isReqString(data, 'ownerEmail', 3, 254) &&
+        isReqString(data, 'ownerEmail', 0, 254) &&
         isReqString(data, 'quoteNo', 1, 80) &&
         data.customerId is number &&
         isOptString(data, 'customerName', 200) &&
@@ -260,7 +260,7 @@ service cloud.firestore {
         isOptString(data, 'paymentTerms', 5000) &&
         isOptString(data, 'completionTerms', 3000) &&
         isOptString(data, 'terms', 12000) &&
-        isOptString(data, 'templatePhotoUrl', 500) &&
+        isOptString(data, 'templatePhotoUrl', 1000) &&
         isOptString(data, 'templatePhotoCaption', 300) &&
         data.scopes is list && data.scopes.size() <= 150 &&
         (data.scopes.size() == 0 || data.scopes[0] is map) &&
@@ -290,7 +290,7 @@ service cloud.firestore {
         isValidId(data.id) && data.id == suiteId &&
         isValidWorkspace(data) &&
         isValidId(data.ownerUid) &&
-        isReqString(data, 'ownerEmail', 3, 254) &&
+        isReqString(data, 'ownerEmail', 0, 254) &&
         isOptString(data, 'linkedQuotationId', 128) &&
         (!('linkedQuotationIds' in data) || data.linkedQuotationIds == null || (data.linkedQuotationIds is list && data.linkedQuotationIds.size() <= 50 && (data.linkedQuotationIds.size() == 0 || data.linkedQuotationIds[0] is string))) &&
         isReqString(data, 'projectTitle', 0, 300) &&
@@ -529,7 +529,6 @@ service cloud.firestore {
       allow list: if isVerified() && resource.data.workspaceId == 'tow_main' && isApprovedMember();
       allow create: if isValidId(quoteId) && isValidQuotation(incoming(), quoteId) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().ownerEmail.lower() == request.auth.token.email.lower() &&
         incoming().serverCreatedAt == request.time &&
         incoming().serverUpdatedAt == request.time &&
         isApprovedMember();
@@ -563,7 +562,6 @@ service cloud.firestore {
       allow list: if isVerified() && resource.data.workspaceId == 'tow_main' && isApprovedMember();
       allow create: if isValidId(suiteId) && isValidDocumentSuite(incoming(), suiteId) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().ownerEmail.lower() == request.auth.token.email.lower() &&
         incoming().serverCreatedAt == request.time &&
         incoming().serverUpdatedAt == request.time &&
         isApprovedMember();

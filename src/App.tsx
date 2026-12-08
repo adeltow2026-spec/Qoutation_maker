@@ -190,7 +190,8 @@ export default function App() {
             const op = parsed.operationType ? `${parsed.operationType} ` : '';
             const ver =
               parsed.authInfo?.emailVerified === false ? ' [email not verified in token]' : '';
-            return `${fallback} (Permission denied on ${op}${parsed.path || 'cloud record'}${ver})`;
+            const diag = parsed.diagnostic ? ` [${parsed.diagnostic}]` : '';
+            return `${fallback} (Permission denied on ${op}${parsed.path || 'cloud record'}${ver}${diag})`;
           }
           return `${fallback} (${msg.slice(0, 110)})`;
         }

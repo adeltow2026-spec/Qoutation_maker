@@ -492,6 +492,53 @@ export async function batchReplaceProductsInCloud(
   }
 }
 
+async function resolveTokenEmail(fallbackEmail: string): Promise<string> {
+  try {
+    const tokenRes = await auth.currentUser?.getIdTokenResult();
+    if (typeof tokenRes?.claims?.email === 'string' && tokenRes.claims.email.trim()) {
+      return tokenRes.claims.email.trim();
+    }
+  } catch {
+    // Fallback below
+  }
+  return (auth.currentUser?.email || fallbackEmail || '').trim();
+}
+
+async function buildPermissionDiagnostic(
+  error: unknown,
+  resolvedUid: string,
+  ownerEmailSent: string
+): Promise<string | undefined> {
+  const rawMsg = error instanceof Error ? error.message : String(error || '');
+  if (!rawMsg.toLowerCase().includes('permission')) return undefined;
+  const parts: string[] = [];
+  try {
+    const tokenRes = await auth.currentUser?.getIdTokenResult();
+    const tokenVerified = tokenRes?.claims?.email_verified;
+    const tokenEmail = typeof tokenRes?.claims?.email === 'string' ? tokenRes.claims.email : '';
+    parts.push(`tokVer=${String(tokenVerified)}`);
+    if (!tokenEmail) {
+      parts.push('tokEmail=MISSING');
+    } else if (tokenEmail !== ownerEmailSent) {
+      parts.push(`emailCaseDiff=${tokenEmail.toLowerCase() === ownerEmailSent.toLowerCase()}`);
+    }
+  } catch {
+    parts.push('tokErr');
+  }
+  try {
+    const dirSnap = await getDoc(doc(db, 'teamDirectory', resolvedUid));
+    if (!dirSnap.exists()) {
+      parts.push('dir=MISSING');
+    } else {
+      const d = dirSnap.data();
+      parts.push(`dirApp=${Boolean(d?.approved)}`);
+    }
+  } catch {
+    parts.push('dirReadErr');
+  }
+  return parts.join(', ');
+}
+
 export async function saveQuotationToCloud(
   quote: Quotation,
   currentUid: string,
@@ -501,7 +548,7 @@ export async function saveQuotationToCloud(
   const docId = toValidDocId(quote.id, 'q');
   const path = `quotations/${docId}`;
   const resolvedUid = auth.currentUser?.uid || currentUid;
-  const resolvedEmail = (auth.currentUser?.email || currentEmail || '').trim().toLowerCase();
+  const resolvedEmail = await resolveTokenEmail(currentEmail);
 
   return enqueueDocWrite(path, async () => {
     const detached = await extractPhotosFromQuotation(quote, resolvedUid);
@@ -610,7 +657,8 @@ export async function saveQuotationToCloud(
         await updateDoc(ref, stripUndefined(buildUpdatePayload(snap.data())));
       }
     } catch (error) {
-      handleFirestoreError(error, opType, path);
+      const diag = await buildPermissionDiagnostic(error, resolvedUid, resolvedEmail);
+      handleFirestoreError(error, opType, path, diag);
     }
   });
 }
@@ -634,7 +682,7 @@ export async function saveDocumentSuiteToCloud(
   const docId = toValidDocId(suite.id, 'suite');
   const path = `documentSuites/${docId}`;
   const resolvedUid = auth.currentUser?.uid || currentUid;
-  const resolvedEmail = (auth.currentUser?.email || currentEmail || '').trim().toLowerCase();
+  const resolvedEmail = await resolveTokenEmail(currentEmail);
 
   return enqueueDocWrite(path, async () => {
     const detached = await extractPhotosFromDocumentSuite(suite, resolvedUid);
@@ -752,7 +800,8 @@ export async function saveDocumentSuiteToCloud(
         await updateDoc(ref, stripUndefined(buildUpdatePayload(snap.data())));
       }
     } catch (error) {
-      handleFirestoreError(error, opType, path);
+      const diag = await buildPermissionDiagnostic(error, resolvedUid, resolvedEmail);
+      handleFirestoreError(error, opType, path, diag);
     }
   });
 }

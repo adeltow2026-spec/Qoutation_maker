@@ -136,7 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     ? officialMainLogo
                     : logoUrl
                 }
-                alt="Touch Of Wood DocuSuit v2.2"
+                alt="Touch Of Wood DocuSuit v2.41"
                 className="w-full h-full object-contain"
                 referrerPolicy="no-referrer"
               />
@@ -145,7 +145,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="font-extrabold text-sm tracking-wide text-white flex items-center gap-1.5 leading-tight">
                 <span>DocuSuit</span>
                 <span className="px-1.5 py-0.5 text-[9px] font-black tracking-wider rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">
-                  v2.2
+                  v2.41
                 </span>
               </div>
               <p className="text-[10px] text-amber-400 font-medium leading-tight mt-0.5">Touch Of Wood LLC</p>
@@ -247,10 +247,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="flex items-center gap-1.5">
               <Cloud className="w-3.5 h-3.5 text-blue-400" /> Cloud Firestore
             </span>
-            <span className="text-[10px] font-mono text-amber-300 font-bold">v2.2</span>
+            <span className="text-[10px] font-mono text-amber-300 font-bold">v2.41</span>
           </div>
           <p className="text-[10px] leading-relaxed text-slate-400">
-            DocuSuit v2.2 • Real-time Cloud Firestore sync with backup export &amp; shared project documentation suite.
+            DocuSuit v2.41 • Real-time Cloud Firestore sync with backup export &amp; shared project documentation suite.
           </p>
         </div>
       </aside>
