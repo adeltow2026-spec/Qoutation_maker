@@ -145,7 +145,9 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   const [quote, setQuote] = useState<Quotation>(() => resolveQuoteDefaults(initialQuotation));
   const [activeTab, setActiveTab] = useState<'internal' | 'client'>('internal');
   const [showCustomTerms, setShowCustomTerms] = useState(false);
-  const [isQuoteNoUnlocked, setIsQuoteNoUnlocked] = useState(false);
+  const [isQuoteNoUnlocked, setIsQuoteNoUnlocked] = useState(
+    () => (initialQuotation.status || 'Draft') === 'Draft'
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   
@@ -178,7 +180,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
       activeQuoteIdRef.current = incomingId;
       lastRemoteUpdatedAtRef.current = incomingUpdatedAt;
       hasLocalEditsRef.current = false;
-      setIsQuoteNoUnlocked(false);
+      setIsQuoteNoUnlocked((initialQuotation.status || 'Draft') === 'Draft');
       setJustSaved(false);
       setQuote(resolveQuoteDefaults(initialQuotation));
       return;

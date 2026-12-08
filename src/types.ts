@@ -422,6 +422,3 @@ export interface AppDatabase {
   documentSuites?: ProjectDocumentSuite[];
   printLogs?: PrintAuditLog[];
 }
-
-declare module 'html2pdf.js';
-

@@ -19,7 +19,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportFlowElementToPdf } from '../utils/pdfExport';
 
 interface PrivateTimelineTabProps {
   suites: ProjectDocumentSuite[];
@@ -175,17 +175,18 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
     const targetEl = document.getElementById('private-timeline-print-area');
     if (!targetEl) return;
     setIsDownloadingPdf(true);
-    setPrintFeedback(null);
+    setPrintFeedback('Compiling timeline PDF...');
     const filename = `docusuit-v2-management-timeline-${new Date().toISOString().split('T')[0]}.pdf`;
     try {
-      const opt = {
-        margin: [8, 8, 8, 8] as [number, number, number, number],
+      await exportFlowElementToPdf({
+        element: targetEl,
         filename,
-        image: { type: 'jpeg' as const, quality: 0.96 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true, logging: false },
-        jsPDF: { unit: 'mm' as const, format: 'a4', orientation: 'landscape' as const },
-      };
-      await html2pdf().set(opt).from(targetEl).save();
+        orientation: 'landscape',
+        marginMm: 8,
+        scale: 1.5,
+        jpegQuality: 0.94,
+        onProgress: (msg) => setPrintFeedback(msg),
+      });
       setPrintFeedback(`${filename} downloaded successfully.`);
     } catch (err) {
       console.error('Timeline PDF export error:', err);

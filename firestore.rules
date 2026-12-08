@@ -77,19 +77,19 @@ service cloud.firestore {
 
     function contractLockedTermsUnchanged() {
       return ('terms' in incoming().contract) && ('terms' in existing().contract) &&
-        incoming().contract.terms.clientSuppliedMarkupPct == existing().contract.terms.clientSuppliedMarkupPct &&
-        incoming().contract.terms.additionalRevisionFee == existing().contract.terms.additionalRevisionFee &&
-        incoming().contract.terms.extraSampleSessionFee == existing().contract.terms.extraSampleSessionFee &&
-        incoming().contract.terms.extraCustomSampleFee == existing().contract.terms.extraCustomSampleFee &&
-        incoming().contract.terms.sampleSiteDeliveryFee == existing().contract.terms.sampleSiteDeliveryFee &&
-        incoming().contract.terms.postAcceptanceCalloutFee == existing().contract.terms.postAcceptanceCalloutFee &&
-        incoming().contract.terms.abortedSiteVisitFee == existing().contract.terms.abortedSiteVisitFee &&
-        incoming().contract.terms.factoryStorageDailyFee == existing().contract.terms.factoryStorageDailyFee &&
-        incoming().contract.terms.factoryStorageFreeDays == existing().contract.terms.factoryStorageFreeDays &&
-        incoming().contract.terms.voScopeCeiling == existing().contract.terms.voScopeCeiling &&
-        incoming().contract.terms.warrantyYears == existing().contract.terms.warrantyYears &&
-        incoming().contract.terms.cancellationFeePct == existing().contract.terms.cancellationFeePct &&
-        incoming().contract.terms.liabilityCapPct == existing().contract.terms.liabilityCapPct;
+        incoming().contract.terms.get('clientSuppliedMarkupPct', null) == existing().contract.terms.get('clientSuppliedMarkupPct', null) &&
+        incoming().contract.terms.get('additionalRevisionFee', null) == existing().contract.terms.get('additionalRevisionFee', null) &&
+        incoming().contract.terms.get('extraSampleSessionFee', null) == existing().contract.terms.get('extraSampleSessionFee', null) &&
+        incoming().contract.terms.get('extraCustomSampleFee', null) == existing().contract.terms.get('extraCustomSampleFee', null) &&
+        incoming().contract.terms.get('sampleSiteDeliveryFee', null) == existing().contract.terms.get('sampleSiteDeliveryFee', null) &&
+        incoming().contract.terms.get('postAcceptanceCalloutFee', null) == existing().contract.terms.get('postAcceptanceCalloutFee', null) &&
+        incoming().contract.terms.get('abortedSiteVisitFee', null) == existing().contract.terms.get('abortedSiteVisitFee', null) &&
+        incoming().contract.terms.get('factoryStorageDailyFee', null) == existing().contract.terms.get('factoryStorageDailyFee', null) &&
+        incoming().contract.terms.get('factoryStorageFreeDays', null) == existing().contract.terms.get('factoryStorageFreeDays', null) &&
+        incoming().contract.terms.get('voScopeCeiling', null) == existing().contract.terms.get('voScopeCeiling', null) &&
+        incoming().contract.terms.get('warrantyYears', null) == existing().contract.terms.get('warrantyYears', null) &&
+        incoming().contract.terms.get('cancellationFeePct', null) == existing().contract.terms.get('cancellationFeePct', null) &&
+        incoming().contract.terms.get('liabilityCapPct', null) == existing().contract.terms.get('liabilityCapPct', null);
     }
 
     // =====================================================
@@ -526,7 +526,7 @@ service cloud.firestore {
       allow list: if isVerified() && resource.data.workspaceId == 'tow_main' && isApprovedMember();
       allow create: if isValidId(quoteId) && isValidQuotation(incoming(), quoteId) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().ownerEmail == request.auth.token.email &&
+        incoming().ownerEmail.lower() == request.auth.token.email.lower() &&
         incoming().serverCreatedAt == request.time &&
         incoming().serverUpdatedAt == request.time &&
         isApprovedMember();
@@ -560,7 +560,7 @@ service cloud.firestore {
       allow list: if isVerified() && resource.data.workspaceId == 'tow_main' && isApprovedMember();
       allow create: if isValidId(suiteId) && isValidDocumentSuite(incoming(), suiteId) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().ownerEmail == request.auth.token.email &&
+        incoming().ownerEmail.lower() == request.auth.token.email.lower() &&
         incoming().serverCreatedAt == request.time &&
         incoming().serverUpdatedAt == request.time &&
         isApprovedMember();

@@ -37,6 +37,7 @@ import {
   createBlankVariationOrder,
   createDocumentSuiteFromQuotations,
   createStandaloneDocumentSuite,
+  duplicateDocumentSuiteForUser,
   extractJyRowsFromSamples,
   extractMergedScopesFromQuotations,
   getLinkedQuotationIds,
@@ -51,6 +52,7 @@ import {
   ArrowLeft,
   CalendarClock,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
@@ -67,6 +69,7 @@ import {
   Printer,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   ShieldCheck,
   Trash2,
@@ -85,7 +88,7 @@ interface DocumentSuiteViewProps {
   nextContractSeq: number;
   initialActiveSuiteId?: string | null;
   onClearInitialSuite?: () => void;
-  onSaveSuite: (suite: ProjectDocumentSuite, isNew?: boolean) => void;
+  onSaveSuite: (suite: ProjectDocumentSuite, isNew?: boolean, showSuccessToast?: boolean) => void;
   onDeleteSuite: (suiteId: string) => void;
   onPrintDocument: (suite: ProjectDocumentSuite, target: PrintableSuiteTarget) => void;
 }
@@ -166,12 +169,13 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
 
   // Project Timeline View Mode (available to all approved team members & Admin)
   const [directoryViewMode, setDirectoryViewMode] = useState<'projects' | 'timeline'>('projects');
-  const [isContractNoUnlocked, setIsContractNoUnlocked] = useState<boolean>(false);
+  const [isContractNoUnlocked, setIsContractNoUnlocked] = useState<boolean>(true);
+  const [justSavedSuite, setJustSavedSuite] = useState<boolean>(false);
 
-  // Reset contract number lock whenever active suite changes
+  // Close open suite when switching logged-in account
   useEffect(() => {
-    setIsContractNoUnlocked(false);
-  }, [activeSuiteId]);
+    setActiveSuiteId(null);
+  }, [currentUser.id]);
 
   const holidayDates = useMemo(() => resolveHolidayDates(settings), [settings]);
 
@@ -236,10 +240,19 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
     }
   }, [activeSuite, selectedSampleId, selectedVoId, selectedFcId, selectedProgressId]);
 
+  // Default Contract No. to unlocked on Draft contracts and locked on Sent/Signed contracts
+  useEffect(() => {
+    if (!activeSuiteId) return;
+    const matched = suites.find((s) => s.id === activeSuiteId);
+    setIsContractNoUnlocked(!matched || (matched.contract.status || 'Draft') === 'Draft');
+    setJustSavedSuite(false);
+  }, [activeSuiteId]);
+
   const isActiveSuiteReadOnly = Boolean(
     activeSuite &&
       !canEditManagementLocks &&
       activeSuite.ownerUid &&
+      activeSuite.ownerUid !== 'guest' &&
       activeSuite.ownerUid !== currentUser.id &&
       activeSuite.ownerUid !== currentUser.uid
   );
@@ -251,6 +264,33 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
       updatedAt: new Date().toISOString(),
     };
     onSaveSuite(next, false);
+  };
+
+  const handleDuplicateSuite = (sourceSuite: ProjectDocumentSuite) => {
+    const duplicated = duplicateDocumentSuiteForUser(
+      sourceSuite,
+      settings,
+      nextContractSeq,
+      currentUser
+    );
+    onSaveSuite(duplicated, true);
+    setActiveSuiteId(duplicated.id);
+    setActiveTab('contract');
+    setIsContractNoUnlocked(true);
+  };
+
+  const handleManualSaveSuite = () => {
+    if (!activeSuite || isActiveSuiteReadOnly) return;
+    onSaveSuite(
+      {
+        ...activeSuite,
+        updatedAt: new Date().toISOString(),
+      },
+      false,
+      true
+    );
+    setJustSavedSuite(true);
+    setTimeout(() => setJustSavedSuite(false), 2400);
   };
 
   const handleCreateFromQuotations = (selectedQuotes: Quotation[]) => {
@@ -361,6 +401,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
         canEditManagementLocks ||
         Boolean(currentUser.isAdmin) ||
         !target.ownerUid ||
+        target.ownerUid === 'guest' ||
         target.ownerUid === currentUser.id ||
         target.ownerUid === currentUser.uid;
       if (!canEditTarget) return;
@@ -656,6 +697,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                               const canEditSuite =
                                 canEditManagementLocks ||
                                 !suite.ownerUid ||
+                                suite.ownerUid === 'guest' ||
                                 suite.ownerUid === currentUser.id ||
                                 suite.ownerUid === currentUser.uid;
                               return (
@@ -1308,18 +1350,28 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
     <div className="p-4 sm:p-6 max-w-[1440px] mx-auto space-y-5">
       {/* View-Only Banner for teammates' document suites */}
       {isActiveSuiteReadOnly && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex items-start sm:items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 flex items-center justify-center shrink-0">
-            <Eye className="w-4 h-4" />
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 flex items-center justify-center shrink-0">
+              <Eye className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-amber-950">
+                View-Only Mode — Created by {activeSuite.createdBy || 'Team Member'} ({c.contractNo})
+              </h3>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                You can browse all documents in this project suite, switch tabs, and preview or export PDFs. Duplicate it under your account to edit the Contract No., Client Details, and documents.
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-xs sm:text-sm font-bold text-amber-950">
-              View-Only Mode — Created by {activeSuite.createdBy || 'Team Member'} ({c.contractNo})
-            </h3>
-            <p className="text-[11px] text-amber-800 mt-0.5">
-              You can browse all documents in this project suite, switch tabs, and preview or export PDFs. Only the creator or an administrator can modify this project suite.
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => handleDuplicateSuite(activeSuite)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Duplicate as My Contract
+          </button>
         </div>
       )}
 
@@ -1685,6 +1737,29 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                   <option value="Sent">Status: Sent to Client</option>
                   <option value="Signed">Status: Signed</option>
                 </select>
+                {!isActiveSuiteReadOnly && (
+                  <button
+                    type="button"
+                    onClick={handleManualSaveSuite}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white rounded-lg transition-colors cursor-pointer ${
+                      justSavedSuite
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-emerald-700 hover:bg-emerald-800'
+                    }`}
+                  >
+                    {justSavedSuite ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Saved</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Save Contract</span>
+                      </>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onPrintDocument(activeSuite, { type: 'contract' })}

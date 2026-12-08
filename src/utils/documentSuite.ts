@@ -809,8 +809,14 @@ export function createDocumentSuiteFromQuotations(
   const initialWorks = extractMergedScopesFromQuotations(selectedQuotes);
   const linkedIds = selectedQuotes.map((q) => q.id);
 
+  const resolvedOwnerUid =
+    currentUser?.uid || (currentUser?.id && currentUser.id !== 'guest' ? currentUser.id : undefined);
+  const resolvedOwnerEmail = (currentUser?.email || '').trim().toLowerCase() || undefined;
+
   return {
     id: 'suite_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
+    ownerUid: resolvedOwnerUid,
+    ownerEmail: resolvedOwnerEmail,
     linkedQuotationId: primaryQuote.id,
     linkedQuotationIds: linkedIds,
     projectTitle,
@@ -937,8 +943,14 @@ export function createStandaloneDocumentSuite(
   const year = new Date().getFullYear();
   const baseTerms = resolveContractTerms(settings);
 
+  const resolvedOwnerUid =
+    currentUser?.uid || (currentUser?.id && currentUser.id !== 'guest' ? currentUser.id : undefined);
+  const resolvedOwnerEmail = (currentUser?.email || '').trim().toLowerCase() || undefined;
+
   return {
     id: 'suite_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
+    ownerUid: resolvedOwnerUid,
+    ownerEmail: resolvedOwnerEmail,
     linkedQuotationIds: [],
     projectTitle: 'New Joinery & Interior Fit-Out Project',
     createdBy: currentUser?.name || 'Adel',
@@ -969,6 +981,65 @@ export function createStandaloneDocumentSuite(
     variationOrders: [],
     finishCertificates: [createBlankFinishCertificate(1, '', settings, currentUser)],
     progressionReports: [],
+  };
+}
+
+export function duplicateDocumentSuiteForUser(
+  source: ProjectDocumentSuite,
+  settings: CompanySettings,
+  seqNum: number,
+  currentUser?: UserProfile
+): ProjectDocumentSuite {
+  const nowIso = new Date().toISOString();
+  const today = nowIso.split('T')[0];
+  const year = new Date().getFullYear();
+  const newId = 'suite_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36);
+  const resolvedOwnerUid =
+    currentUser?.uid || (currentUser?.id && currentUser.id !== 'guest' ? currentUser.id : undefined);
+  const resolvedOwnerEmail = (currentUser?.email || '').trim().toLowerCase() || undefined;
+  const baseTerms = resolveContractTerms(settings);
+
+  return {
+    ...source,
+    id: newId,
+    ownerUid: resolvedOwnerUid,
+    ownerEmail: resolvedOwnerEmail,
+    projectTitle: source.projectTitle ? `${source.projectTitle} (Copy)` : 'Copied Project Suite',
+    createdBy: currentUser?.name || 'Team Member',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    contract: {
+      ...source.contract,
+      contractNo: generateContractNumber(seqNum, year),
+      projectCode: generateProjectCode(seqNum, year),
+      dateOfIssuance: today,
+      contractorSignDate: today,
+      clientSignDate: '',
+      status: 'Draft',
+      terms: {
+        ...baseTerms,
+        ...(source.contract.terms || {}),
+      },
+    },
+    sampleConfirmations: (source.sampleConfirmations || []).map((sc, idx) => ({
+      ...sc,
+      id: `sc_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+      status: 'Draft',
+    })),
+    variationOrders: (source.variationOrders || []).map((vo, idx) => ({
+      ...vo,
+      id: `vo_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+      status: 'Draft',
+    })),
+    finishCertificates: (source.finishCertificates || []).map((fc, idx) => ({
+      ...fc,
+      id: `fc_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+      status: 'Draft',
+    })),
+    progressionReports: (source.progressionReports || []).map((pr, idx) => ({
+      ...pr,
+      id: `pr_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+    })),
   };
 }
 

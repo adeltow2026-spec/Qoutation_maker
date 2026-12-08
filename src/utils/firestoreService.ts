@@ -67,6 +67,11 @@ function clampStr(value: unknown, maxLen: number, fallback = ''): string {
   return String(value).slice(0, maxLen);
 }
 
+function safeNum(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function deriveInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'U';
@@ -90,6 +95,10 @@ export async function ensureUserProfileAndApproval(
 ): Promise<EnsureProfileResult> {
   const uid = firebaseUser.uid;
   const email = (firebaseUser.email || '').trim().toLowerCase();
+  // Ensure Firestore receives a fresh JWT reflecting email_verified=true right after verification
+  if (firebaseUser.emailVerified && typeof firebaseUser.getIdToken === 'function') {
+    await firebaseUser.getIdToken(true).catch(() => {});
+  }
   const displayName = (
     preferredName ||
     firebaseUser.displayName ||
@@ -478,13 +487,14 @@ export async function saveQuotationToCloud(
     const snap = await getDoc(ref);
 
     if (!snap.exists()) {
+      const safeEmail = clampStr(currentEmail.trim().toLowerCase(), 254);
       const createPayload = stripUndefined({
         id: docId,
         workspaceId: WORKSPACE_ID,
         ownerUid: currentUid,
-        ownerEmail: clampStr(currentEmail, 254),
+        ownerEmail: safeEmail,
         quoteNo: clampStr(detached.quoteNo || 'QT-2026-00001', 80),
-        customerId: Number(detached.customerId) || 1,
+        customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
         customerName: clampStr(detached.customerName || '', 200),
         customerPhone: clampStr(detached.customerPhone || '', 60),
         customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
@@ -501,10 +511,10 @@ export async function saveQuotationToCloud(
         templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
         templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
         scopes: (detached.scopes || []).slice(0, 150),
-        subtotal: Number(detached.subtotal) || 0,
-        vatPct: Math.min(100, Math.max(0, Number(detached.vatPct) || 0)),
-        vatAmount: Number(detached.vatAmount) || 0,
-        total: Number(detached.total) || 0,
+        subtotal: safeNum(detached.subtotal, 0),
+        vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
+        vatAmount: safeNum(detached.vatAmount, 0),
+        total: safeNum(detached.total, 0),
         status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
           ? detached.status
           : 'Draft',
@@ -516,7 +526,7 @@ export async function saveQuotationToCloud(
       await setDoc(ref, createPayload);
     } else {
       const updatePayload: Record<string, unknown> = {
-        customerId: Number(detached.customerId) || 1,
+        customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
         customerName: clampStr(detached.customerName || '', 200),
         customerPhone: clampStr(detached.customerPhone || '', 60),
         customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
@@ -532,10 +542,10 @@ export async function saveQuotationToCloud(
         templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
         templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
         scopes: (detached.scopes || []).slice(0, 150),
-        subtotal: Number(detached.subtotal) || 0,
-        vatPct: Math.min(100, Math.max(0, Number(detached.vatPct) || 0)),
-        vatAmount: Number(detached.vatAmount) || 0,
-        total: Number(detached.total) || 0,
+        subtotal: safeNum(detached.subtotal, 0),
+        vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
+        vatAmount: safeNum(detached.vatAmount, 0),
+        total: safeNum(detached.total, 0),
         status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
           ? detached.status
           : 'Draft',
@@ -582,11 +592,12 @@ export async function saveDocumentSuiteToCloud(
     const snap = await getDoc(ref);
 
     if (!snap.exists()) {
+      const safeEmail = clampStr(currentEmail.trim().toLowerCase(), 254);
       const createPayload = stripUndefined({
         id: docId,
         workspaceId: WORKSPACE_ID,
         ownerUid: currentUid,
-        ownerEmail: clampStr(currentEmail, 254),
+        ownerEmail: safeEmail,
         linkedQuotationId: detached.linkedQuotationId
           ? clampStr(detached.linkedQuotationId, 128)
           : null,
@@ -609,7 +620,31 @@ export async function saveDocumentSuiteToCloud(
     } else {
       const existingData = snap.data();
       // Preserve locked contract terms (fixed fees & warranty) for non-admin updates,
-      // while allowing owners to edit their own contractNo
+      // while allowing owners to edit their own contractNo & client details
+      const existingTerms = existingData?.contract?.terms || {};
+      const lockedTermKeys = [
+        'clientSuppliedMarkupPct',
+        'additionalRevisionFee',
+        'extraSampleSessionFee',
+        'extraCustomSampleFee',
+        'sampleSiteDeliveryFee',
+        'postAcceptanceCalloutFee',
+        'abortedSiteVisitFee',
+        'factoryStorageDailyFee',
+        'factoryStorageFreeDays',
+        'voScopeCeiling',
+        'warrantyYears',
+        'cancellationFeePct',
+        'liabilityCapPct',
+      ] as const;
+
+      const preservedLockedTerms: Record<string, unknown> = {};
+      for (const key of lockedTermKeys) {
+        if (existingTerms[key] !== undefined) {
+          preservedLockedTerms[key] = existingTerms[key];
+        }
+      }
+
       const nextContract = isAdmin
         ? detached.contract
         : {
@@ -620,23 +655,7 @@ export async function saveDocumentSuiteToCloud(
             ),
             terms: {
               ...detached.contract.terms,
-              ...(existingData?.contract?.terms
-                ? {
-                    clientSuppliedMarkupPct: existingData.contract.terms.clientSuppliedMarkupPct,
-                    additionalRevisionFee: existingData.contract.terms.additionalRevisionFee,
-                    extraSampleSessionFee: existingData.contract.terms.extraSampleSessionFee,
-                    extraCustomSampleFee: existingData.contract.terms.extraCustomSampleFee,
-                    sampleSiteDeliveryFee: existingData.contract.terms.sampleSiteDeliveryFee,
-                    postAcceptanceCalloutFee: existingData.contract.terms.postAcceptanceCalloutFee,
-                    abortedSiteVisitFee: existingData.contract.terms.abortedSiteVisitFee,
-                    factoryStorageDailyFee: existingData.contract.terms.factoryStorageDailyFee,
-                    factoryStorageFreeDays: existingData.contract.terms.factoryStorageFreeDays,
-                    voScopeCeiling: existingData.contract.terms.voScopeCeiling,
-                    warrantyYears: existingData.contract.terms.warrantyYears,
-                    cancellationFeePct: existingData.contract.terms.cancellationFeePct,
-                    liabilityCapPct: existingData.contract.terms.liabilityCapPct,
-                  }
-                : {}),
+              ...preservedLockedTerms,
             },
           };
 

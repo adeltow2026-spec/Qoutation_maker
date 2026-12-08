@@ -28,7 +28,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportA4SheetsToPdf, exportFlowElementToPdf } from '../utils/pdfExport';
 
 export type PrintableSuiteTarget =
   | { type: 'contract' }
@@ -194,44 +194,36 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
     setIsGeneratingPdf(true);
     setFeedback({ type: 'info', message: `Compiling ${docMeta.filename}...` });
 
-    // Temporarily reset zoom transform and strip on-screen gap/shadows so html2pdf captures exact 100% A4 sheets
-    const prevGap = printArea.style.gap;
-    const prevTransform = printRef.current ? printRef.current.style.transform : '';
-    const sheets = Array.from(printArea.querySelectorAll<HTMLElement>('.a4-sheet'));
-    const prevShadows = sheets.map((s) => ({ boxShadow: s.style.boxShadow, outline: s.style.outline }));
-
-    printArea.style.gap = '0px';
-    if (printRef.current) {
-      printRef.current.style.transform = 'none';
-    }
-    sheets.forEach((s) => {
-      s.style.boxShadow = 'none';
-      s.style.outline = 'none';
-    });
-
     try {
-      const opt = {
-        margin: [0, 0, 0, 0] as [number, number, number, number],
-        filename: docMeta.filename,
-        image: { type: 'jpeg' as const, quality: 0.96 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true, logging: false, windowWidth: 1024 },
-        jsPDF: { unit: 'mm' as const, format: 'a4', orientation: 'portrait' as const },
-        pagebreak: { mode: ['css'], after: '.a4-page-break' },
-      };
-      await html2pdf().set(opt).from(printArea).save();
+      const sheets = Array.from(printArea.querySelectorAll<HTMLElement>('.a4-sheet'));
+      if (sheets.length > 0) {
+        await exportA4SheetsToPdf({
+          sheets,
+          filename: docMeta.filename,
+          scale: 1.5,
+          jpegQuality: 0.92,
+          onProgress: (current, total) => {
+            setFeedback({
+              type: 'info',
+              message: `Compiling page ${current} of ${total}...`,
+            });
+          },
+        });
+      } else {
+        await exportFlowElementToPdf({
+          element: printArea,
+          filename: docMeta.filename,
+          orientation: 'portrait',
+          marginMm: 6,
+          scale: 1.5,
+          onProgress: (msg) => setFeedback({ type: 'info', message: msg }),
+        });
+      }
       setFeedback({ type: 'success', message: `${docMeta.filename} downloaded successfully.` });
     } catch (err) {
       console.error('Document Suite PDF error:', err);
       setFeedback({ type: 'warning', message: 'PDF export encountered an error. Use Print instead.' });
     } finally {
-      printArea.style.gap = prevGap;
-      if (printRef.current) {
-        printRef.current.style.transform = prevTransform;
-      }
-      sheets.forEach((s, idx) => {
-        s.style.boxShadow = prevShadows[idx].boxShadow;
-        s.style.outline = prevShadows[idx].outline;
-      });
       setIsGeneratingPdf(false);
     }
   };

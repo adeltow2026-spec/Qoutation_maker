@@ -18,7 +18,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
-import html2pdf from 'html2pdf.js';
+import { exportFlowElementToPdf } from '../utils/pdfExport';
 
 interface PrintPreviewModalProps {
   quotation: Quotation;
@@ -199,7 +199,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     `;
   };
 
-  // 1. Direct 1-Click PDF Download via html2pdf
+  // 1. Direct 1-Click PDF Download via sanitized html2canvas + jsPDF
   const handleDownloadPdf = async () => {
     recordPrintActivity('pdf_download');
 
@@ -218,29 +218,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       message: 'Compiling high-resolution A4 PDF document...',
     });
 
-    // Temporarily remove preview scale transform so mobile PDF exports capture exact full-width A4 layout
-    const prevTransform = printAreaRef.current ? printAreaRef.current.style.transform : '';
-    if (printAreaRef.current) {
-      printAreaRef.current.style.transform = 'none';
-    }
-
     try {
-      const opt = {
-        margin: [8, 8, 8, 8] as [number, number, number, number],
+      await exportFlowElementToPdf({
+        element: printArea,
         filename: `Quotation-${quotation.quoteNo}.pdf`,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          letterRendering: true,
-          logging: false,
-          windowWidth: 1024,
-        },
-        jsPDF: { unit: 'mm' as const, format: 'a4', orientation: 'portrait' as const },
-        pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
-      };
-
-      await html2pdf().set(opt).from(printArea).save();
+        orientation: 'portrait',
+        marginMm: 8,
+        scale: 1.5,
+        jpegQuality: 0.94,
+        onProgress: (msg) => setFeedbackNotice({ type: 'info', message: msg }),
+      });
 
       setFeedbackNotice({
         type: 'success',
@@ -253,9 +240,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         message: 'Direct PDF download encountered an issue. Try the "Print" button instead.',
       });
     } finally {
-      if (printAreaRef.current) {
-        printAreaRef.current.style.transform = prevTransform;
-      }
       setIsGeneratingPdf(false);
     }
   };

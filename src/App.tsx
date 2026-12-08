@@ -177,14 +177,43 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  const [authVerificationTick, setAuthVerificationTick] = useState(0);
+
+  const formatCloudErrorMessage = useCallback((err: unknown, fallback: string): string => {
+    try {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.error) {
+          const msg = String(parsed.error);
+          if (msg.toLowerCase().includes('permission')) {
+            return `${fallback} (Permission denied on ${parsed.path || 'cloud record'})`;
+          }
+          return `${fallback} (${msg.slice(0, 110)})`;
+        }
+      }
+      if (raw.toLowerCase().includes('permission')) {
+        return `${fallback} (Permission denied — try signing out and back in)`;
+      }
+    } catch {
+      // Fallback below
+    }
+    return fallback;
+  }, []);
+
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
+      editorInitializedRef.current = false;
+      setOptimisticSuites({});
       if (!user) {
         setSelfDirectoryDoc(null);
         setCloudHydrated(false);
+        setRawDraft(null);
+        setRawQuotes([]);
+        setRawSuites([]);
       }
     });
     return () => unsub();
@@ -241,7 +270,7 @@ export default function App() {
       cancelled = true;
       if (unsubSelf) unsubSelf();
     };
-  }, [firebaseUser?.uid, firebaseUser?.emailVerified]);
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, authVerificationTick]);
 
   const isAdmin = Boolean(
     firebaseUser?.emailVerified &&
@@ -634,10 +663,14 @@ export default function App() {
         settings.markupPct
       );
 
+      const safeOwnerUid =
+        firebaseUser?.uid || (currentUser.id && currentUser.id !== 'guest' ? currentUser.id : '');
+      const safeOwnerEmail = (firebaseUser?.email || currentUser.email || '').trim().toLowerCase();
+
       return {
         id: 'q_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
-        ownerUid: firebaseUser?.uid || currentUser.id,
-        ownerEmail: firebaseUser?.email || currentUser.email,
+        ownerUid: safeOwnerUid,
+        ownerEmail: safeOwnerEmail,
         quoteNo,
         customerId: firstCust ? firstCust.id : 1,
         customerName: firstCust ? firstCust.name : '',
@@ -694,6 +727,7 @@ export default function App() {
   const isActiveQuoteReadOnly = Boolean(
     !isAdmin &&
       liveActiveQuotation.ownerUid &&
+      liveActiveQuotation.ownerUid !== 'guest' &&
       firebaseUser?.uid &&
       liveActiveQuotation.ownerUid !== firebaseUser.uid
   );
@@ -716,16 +750,25 @@ export default function App() {
       if (
         !isAdmin &&
         quoteToSave.ownerUid &&
+        quoteToSave.ownerUid !== 'guest' &&
         quoteToSave.ownerUid !== firebaseUser.uid
       ) {
         return false;
       }
 
       const isBrandNew = !knownSavedQuoteIdsRef.current.has(quoteToSave.id);
+      const resolvedOwnerUid =
+        quoteToSave.ownerUid && quoteToSave.ownerUid !== 'guest'
+          ? quoteToSave.ownerUid
+          : firebaseUser.uid;
+      const resolvedOwnerEmail = (quoteToSave.ownerEmail || firebaseUser.email || '')
+        .trim()
+        .toLowerCase();
+
       const stamped: Quotation = {
         ...quoteToSave,
-        ownerUid: quoteToSave.ownerUid || firebaseUser.uid,
-        ownerEmail: quoteToSave.ownerEmail || firebaseUser.email || '',
+        ownerUid: resolvedOwnerUid,
+        ownerEmail: resolvedOwnerEmail,
         salesPerson: quoteToSave.salesPerson || currentUser.name,
       };
 
@@ -735,7 +778,7 @@ export default function App() {
         await saveQuotationToCloud(
           stamped,
           firebaseUser.uid,
-          firebaseUser.email || '',
+          (firebaseUser.email || '').trim().toLowerCase(),
           isAdmin
         );
         if (isBrandNew) {
@@ -752,11 +795,23 @@ export default function App() {
         return true;
       } catch (err) {
         console.error('Auto-save quotation failed:', err);
-        addToast('error', 'Sync Error', 'Could not save quotation changes to cloud.');
+        addToast(
+          'error',
+          'Sync Error',
+          formatCloudErrorMessage(err, 'Could not save quotation changes to cloud.')
+        );
         return false;
       }
     },
-    [firebaseUser, isApproved, isAdmin, currentUser.name, counters.nextQuote, addToast]
+    [
+      firebaseUser,
+      isApproved,
+      isAdmin,
+      currentUser.name,
+      counters.nextQuote,
+      addToast,
+      formatCloudErrorMessage,
+    ]
   );
 
   const handleResetQuotation = () => {
@@ -786,7 +841,7 @@ export default function App() {
       ...quote,
       id: 'q_' + Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
       ownerUid: firebaseUser.uid,
-      ownerEmail: firebaseUser.email || '',
+      ownerEmail: (firebaseUser.email || '').trim().toLowerCase(),
       salesPerson: currentUser.name,
       quoteNo: newQuoteNo,
       date: nowIso.split('T')[0],
@@ -797,13 +852,26 @@ export default function App() {
     setActiveQuotation(duplicated);
     setCurrentPage('new');
     try {
-      await saveQuotationToCloud(duplicated, firebaseUser.uid, firebaseUser.email || '', isAdmin);
+      await saveQuotationToCloud(
+        duplicated,
+        firebaseUser.uid,
+        (firebaseUser.email || '').trim().toLowerCase(),
+        isAdmin
+      );
       knownSavedQuoteIdsRef.current.add(duplicated.id);
-      await incrementCloudCounter('nextQuote', counters.nextQuote + 1);
+      try {
+        await incrementCloudCounter('nextQuote', counters.nextQuote + 1);
+      } catch (counterErr) {
+        console.warn('Non-fatal nextQuote counter increment skipped:', counterErr);
+      }
       addToast('success', 'Quotation Duplicated', `Created ${newQuoteNo} under your account.`);
     } catch (err) {
       console.error('Duplicate quote failed:', err);
-      addToast('error', 'Duplicate Failed', 'Could not create duplicate quotation in cloud.');
+      addToast(
+        'error',
+        'Duplicate Failed',
+        formatCloudErrorMessage(err, 'Could not create duplicate quotation in cloud.')
+      );
     }
   };
 
@@ -848,12 +916,20 @@ export default function App() {
           1
         );
         await saveCustomerToCloud({ ...customerData, id: newId }, firebaseUser.uid, true);
-        await incrementCloudCounter('nextCustomer', newId + 1);
+        try {
+          await incrementCloudCounter('nextCustomer', newId + 1);
+        } catch (counterErr) {
+          console.warn('Non-fatal nextCustomer counter increment skipped:', counterErr);
+        }
         addToast('success', 'Customer Added', customerData.name);
       }
     } catch (err) {
       console.error('Save customer failed:', err);
-      addToast('error', 'Save Failed', 'Could not save customer to cloud.');
+      addToast(
+        'error',
+        'Save Failed',
+        formatCloudErrorMessage(err, 'Could not save customer to cloud.')
+      );
     }
   };
 
@@ -1053,21 +1129,30 @@ export default function App() {
   }, [documentSuites, optimisticSuites]);
 
   const handleSaveDocumentSuite = useCallback(
-    (suiteToSave: ProjectDocumentSuite, isNew?: boolean) => {
+    (suiteToSave: ProjectDocumentSuite, isNew?: boolean, showSuccessToast?: boolean) => {
       if (!firebaseUser || !isApproved) return;
       if (
         !isAdmin &&
         !isNew &&
         suiteToSave.ownerUid &&
+        suiteToSave.ownerUid !== 'guest' &&
         suiteToSave.ownerUid !== firebaseUser.uid
       ) {
         return;
       }
 
+      const resolvedOwnerUid =
+        suiteToSave.ownerUid && suiteToSave.ownerUid !== 'guest'
+          ? suiteToSave.ownerUid
+          : firebaseUser.uid;
+      const resolvedOwnerEmail = (suiteToSave.ownerEmail || firebaseUser.email || '')
+        .trim()
+        .toLowerCase();
+
       const stamped: ProjectDocumentSuite = {
         ...suiteToSave,
-        ownerUid: suiteToSave.ownerUid || firebaseUser.uid,
-        ownerEmail: suiteToSave.ownerEmail || firebaseUser.email || '',
+        ownerUid: resolvedOwnerUid,
+        ownerEmail: resolvedOwnerEmail,
         createdBy: suiteToSave.createdBy || currentUser.name,
       };
 
@@ -1078,7 +1163,7 @@ export default function App() {
           await saveDocumentSuiteToCloud(
             stamped,
             firebaseUser.uid,
-            firebaseUser.email || '',
+            (firebaseUser.email || '').trim().toLowerCase(),
             isAdmin
           );
           if (isNew) {
@@ -1088,14 +1173,26 @@ export default function App() {
               console.warn('Non-fatal nextContract counter increment skipped:', counterErr);
             }
           }
+          if (showSuccessToast && !isNew) {
+            addToast('success', 'Contract Saved', `${stamped.contract.contractNo} synced to cloud.`);
+          }
         } catch (err) {
           console.error('Save document suite failed:', err);
-          addToast('error', 'Sync Error', 'Could not save document suite to cloud.');
+          addToast(
+            'error',
+            'Sync Error',
+            formatCloudErrorMessage(err, 'Could not save document suite to cloud.')
+          );
         }
       };
 
       if (isNew) {
         addToast('success', 'Document Suite Created', stamped.contract.contractNo);
+        void persist();
+      } else if (showSuccessToast) {
+        if (suiteSaveTimerRef.current[stamped.id]) {
+          clearTimeout(suiteSaveTimerRef.current[stamped.id]);
+        }
         void persist();
       } else {
         if (suiteSaveTimerRef.current[stamped.id]) {
@@ -1106,7 +1203,15 @@ export default function App() {
         }, 700);
       }
     },
-    [firebaseUser, isApproved, isAdmin, currentUser.name, counters.nextContract, addToast]
+    [
+      firebaseUser,
+      isApproved,
+      isAdmin,
+      currentUser.name,
+      counters.nextContract,
+      addToast,
+      formatCloudErrorMessage,
+    ]
   );
 
   const handleDeleteDocumentSuite = (suiteId: string) => {
@@ -1295,9 +1400,11 @@ export default function App() {
   const handleRefreshVerification = async () => {
     if (!auth.currentUser) return;
     await auth.currentUser.reload();
-    const refreshed = auth.currentUser;
-    if (refreshed.emailVerified) {
-      setFirebaseUser({ ...refreshed } as User);
+    if (auth.currentUser.emailVerified) {
+      // Force-refresh JWT so Firestore rules immediately see request.auth.token.email_verified == true
+      await auth.currentUser.getIdToken(true);
+      setFirebaseUser(auth.currentUser);
+      setAuthVerificationTick((n) => n + 1);
     }
   };
 
