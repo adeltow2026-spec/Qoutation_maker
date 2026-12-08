@@ -13,6 +13,8 @@ import {
   db,
   WORKSPACE_ID,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
   inviteKeyFromEmail,
   OperationType,
   handleFirestoreError,
@@ -504,18 +506,102 @@ async function resolveTokenEmail(fallbackEmail: string): Promise<string> {
   return (auth.currentUser?.email || fallbackEmail || '').trim();
 }
 
+function isPermissionDeniedError(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  const code = (error as { code?: string } | null)?.code || '';
+  return (
+    code.toLowerCase().includes('permission') || raw.toLowerCase().includes('permission')
+  );
+}
+
+function stripInlineDataUri(url: unknown, maxLen = 500): string {
+  const s = clampStr(url || '', maxLen);
+  return s.startsWith('data:') ? '' : s;
+}
+
+function sanitizeScopesForFirestore(scopes: Quotation['scopes']): Quotation['scopes'] {
+  return (Array.isArray(scopes) ? scopes : []).slice(0, 150).map((scope) => ({
+    ...scope,
+    photoUrl: stripInlineDataUri(scope?.photoUrl, 500),
+    photoCaption: clampStr(scope?.photoCaption || '', 300),
+  }));
+}
+
+function validateQuotationPayloadLocally(
+  payload: Record<string, unknown>,
+  quoteId: string,
+  expectedUid: string
+): string[] {
+  const fails: string[] = [];
+  const idRe = /^[a-zA-Z0-9_-]+$/;
+  const keys = Object.keys(payload);
+  const reqKeys = [
+    'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'quoteNo', 'customerId', 'project',
+    'address', 'date', 'validUntil', 'salesPerson', 'currency', 'notes', 'scopes',
+    'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'createdAt', 'updatedAt',
+    'serverCreatedAt', 'serverUpdatedAt',
+  ];
+  const allowedKeys = new Set([
+    ...reqKeys,
+    'customerName', 'customerPhone', 'customerContactPerson',
+    'paymentTerms', 'completionTerms', 'terms', 'templatePhotoUrl', 'templatePhotoCaption',
+  ]);
+  for (const k of reqKeys) {
+    if (!(k in payload)) fails.push(`missing:${k}`);
+  }
+  for (const k of keys) {
+    if (!allowedKeys.has(k)) fails.push(`extra:${k}`);
+  }
+  if (payload.id !== quoteId || !idRe.test(String(payload.id || ''))) fails.push('bad:id');
+  if (payload.workspaceId !== WORKSPACE_ID) fails.push('bad:workspaceId');
+  if (payload.ownerUid !== expectedUid || !idRe.test(String(payload.ownerUid || ''))) {
+    fails.push('bad:ownerUid');
+  }
+  if (typeof payload.customerId !== 'number' || !Number.isFinite(payload.customerId)) {
+    fails.push('bad:customerId');
+  }
+  if (typeof payload.quoteNo !== 'string' || payload.quoteNo.length < 1 || payload.quoteNo.length > 80) {
+    fails.push('bad:quoteNo');
+  }
+  if (
+    typeof payload.salesPerson !== 'string' ||
+    payload.salesPerson.length < 1 ||
+    payload.salesPerson.length > 120
+  ) {
+    fails.push('bad:salesPerson');
+  }
+  if (typeof payload.templatePhotoUrl === 'string' && payload.templatePhotoUrl.length > 1000) {
+    fails.push('bad:templatePhotoUrlLen');
+  }
+  if (!Array.isArray(payload.scopes) || payload.scopes.length > 150) {
+    fails.push('bad:scopes');
+  }
+  for (const numField of ['subtotal', 'vatPct', 'vatAmount', 'total'] as const) {
+    if (typeof payload[numField] !== 'number' || !Number.isFinite(payload[numField] as number)) {
+      fails.push(`bad:${numField}`);
+    }
+  }
+  if (!['Draft', 'Sent', 'Approved', 'Rejected'].includes(String(payload.status))) {
+    fails.push('bad:status');
+  }
+  return fails;
+}
+
 async function buildPermissionDiagnostic(
   error: unknown,
   resolvedUid: string,
-  ownerEmailSent: string
+  ownerEmailSent: string,
+  debugPayload?: Record<string, unknown>,
+  quoteIdForCheck?: string
 ): Promise<string | undefined> {
-  const rawMsg = error instanceof Error ? error.message : String(error || '');
-  if (!rawMsg.toLowerCase().includes('permission')) return undefined;
+  if (!isPermissionDeniedError(error)) return undefined;
   const parts: string[] = [];
+  let tokenVerified: unknown = undefined;
+  let tokenEmail = '';
   try {
     const tokenRes = await auth.currentUser?.getIdTokenResult();
-    const tokenVerified = tokenRes?.claims?.email_verified;
-    const tokenEmail = typeof tokenRes?.claims?.email === 'string' ? tokenRes.claims.email : '';
+    tokenVerified = tokenRes?.claims?.email_verified;
+    tokenEmail = typeof tokenRes?.claims?.email === 'string' ? tokenRes.claims.email : '';
     parts.push(`tokVer=${String(tokenVerified)}`);
     if (!tokenEmail) {
       parts.push('tokEmail=MISSING');
@@ -525,17 +611,58 @@ async function buildPermissionDiagnostic(
   } catch {
     parts.push('tokErr');
   }
+  let dirApproved: boolean | null = null;
   try {
     const dirSnap = await getDoc(doc(db, 'teamDirectory', resolvedUid));
     if (!dirSnap.exists()) {
       parts.push('dir=MISSING');
     } else {
       const d = dirSnap.data();
-      parts.push(`dirApp=${Boolean(d?.approved)}`);
+      dirApproved = Boolean(d?.approved);
+      parts.push(`dirApp=${dirApproved}`);
     }
   } catch {
     parts.push('dirReadErr');
   }
+
+  if (debugPayload) {
+    const fieldSummary: Record<string, string> = {};
+    for (const [k, v] of Object.entries(debugPayload)) {
+      if (Array.isArray(v)) {
+        fieldSummary[k] = `array(${v.length})`;
+      } else if (typeof v === 'string') {
+        fieldSummary[k] = `string(${v.length})`;
+      } else if (v === null) {
+        fieldSummary[k] = 'null';
+      } else if (typeof v === 'object') {
+        fieldSummary[k] = (v as { constructor?: { name?: string } }).constructor?.name || 'object';
+      } else {
+        fieldSummary[k] = `${typeof v}(${String(v)})`;
+      }
+    }
+    const localFails = quoteIdForCheck
+      ? validateQuotationPayloadLocally(debugPayload, quoteIdForCheck, resolvedUid)
+      : [];
+    if (localFails.length > 0) {
+      parts.push(`fail=${localFails.slice(0, 3).join('|')}`);
+    } else if (quoteIdForCheck) {
+      parts.push('payloadOk');
+    }
+    console.error('[DocuSuit Firestore Permission Diagnostic]', {
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIRESTORE_DATABASE_ID,
+      authUid: auth.currentUser?.uid,
+      authEmail: auth.currentUser?.email,
+      authEmailVerified: auth.currentUser?.emailVerified,
+      tokenEmail,
+      tokenVerified,
+      dirApproved,
+      localFails,
+      payloadKeys: Object.keys(debugPayload),
+      fieldSummary,
+    });
+  }
+
   return parts.join(', ');
 }
 
@@ -554,17 +681,25 @@ export async function saveQuotationToCloud(
     const detached = await extractPhotosFromQuotation(quote, resolvedUid);
     const nowIso = new Date().toISOString();
     let opType: OperationType = OperationType.GET;
+    let lastAttemptedPayload: Record<string, unknown> | undefined;
 
     try {
       const ref = doc(db, 'quotations', docId);
       const snap = await getDoc(ref);
 
-      const buildUpdatePayload = (existingData: Record<string, any>): Record<string, unknown> => {
+      const safeScopes = sanitizeScopesForFirestore(detached.scopes);
+      const safeTemplatePhotoUrl = stripInlineDataUri(detached.templatePhotoUrl, 500);
+
+      const buildUpdatePayload = (
+        existingData: Record<string, any>,
+        legacyCompat = false
+      ): Record<string, unknown> => {
+        const nextQuoteNo = clampStr(
+          (detached.quoteNo || '').trim() || existingData?.quoteNo || 'QT-2026-00001',
+          80
+        );
         const updatePayload: Record<string, unknown> = {
           customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
-          customerName: clampStr(detached.customerName || '', 200),
-          customerPhone: clampStr(detached.customerPhone || '', 60),
-          customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
           project: clampStr(detached.project || '', 300),
           address: clampStr(detached.address || '', 500),
           date: clampStr(detached.date || '', 32),
@@ -574,9 +709,9 @@ export async function saveQuotationToCloud(
           paymentTerms: clampStr(detached.paymentTerms || '', 5000),
           completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
           terms: clampStr(detached.terms || '', 12000),
-          templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
+          templatePhotoUrl: safeTemplatePhotoUrl,
           templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
-          scopes: (detached.scopes || []).slice(0, 150),
+          scopes: safeScopes,
           subtotal: safeNum(detached.subtotal, 0),
           vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
           vatAmount: safeNum(detached.vatAmount, 0),
@@ -584,13 +719,23 @@ export async function saveQuotationToCloud(
           status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
             ? detached.status
             : 'Draft',
-          quoteNo: clampStr(
-            (detached.quoteNo || '').trim() || existingData?.quoteNo || 'QT-2026-00001',
-            80
-          ),
           updatedAt: nowIso,
           serverUpdatedAt: serverTimestamp(),
         };
+
+        if (!legacyCompat) {
+          updatePayload.customerName = clampStr(detached.customerName || '', 200);
+          updatePayload.customerPhone = clampStr(detached.customerPhone || '', 60);
+          updatePayload.customerContactPerson = clampStr(
+            detached.customerContactPerson || '',
+            150
+          );
+          if (nextQuoteNo !== existingData?.quoteNo) {
+            updatePayload.quoteNo = nextQuoteNo;
+          }
+        } else if (isAdmin && nextQuoteNo !== existingData?.quoteNo) {
+          updatePayload.quoteNo = nextQuoteNo;
+        }
 
         // Only Admin can override salesPerson after creation
         if (isAdmin) {
@@ -602,19 +747,15 @@ export async function saveQuotationToCloud(
         return updatePayload;
       };
 
-      if (!snap.exists()) {
-        opType = OperationType.CREATE;
+      const buildCreatePayload = (legacyCompat = false): Record<string, unknown> => {
         const safeEmail = clampStr(resolvedEmail, 254);
-        const createPayload = stripUndefined({
+        const base: Record<string, unknown> = {
           id: docId,
           workspaceId: WORKSPACE_ID,
           ownerUid: resolvedUid,
           ownerEmail: safeEmail,
           quoteNo: clampStr((detached.quoteNo || '').trim() || 'QT-2026-00001', 80),
           customerId: Math.max(1, Math.floor(safeNum(detached.customerId, 1))),
-          customerName: clampStr(detached.customerName || '', 200),
-          customerPhone: clampStr(detached.customerPhone || '', 60),
-          customerContactPerson: clampStr(detached.customerContactPerson || '', 150),
           project: clampStr(detached.project || '', 300),
           address: clampStr(detached.address || '', 500),
           date: clampStr(detached.date || '', 32),
@@ -625,9 +766,9 @@ export async function saveQuotationToCloud(
           paymentTerms: clampStr(detached.paymentTerms || '', 5000),
           completionTerms: clampStr(sanitizeCompletionTerms(detached.completionTerms), 3000),
           terms: clampStr(detached.terms || '', 12000),
-          templatePhotoUrl: clampStr(detached.templatePhotoUrl || '', 500),
+          templatePhotoUrl: safeTemplatePhotoUrl,
           templatePhotoCaption: clampStr(detached.templatePhotoCaption || '', 300),
-          scopes: (detached.scopes || []).slice(0, 150),
+          scopes: safeScopes,
           subtotal: safeNum(detached.subtotal, 0),
           vatPct: Math.min(100, Math.max(0, safeNum(detached.vatPct, 0))),
           vatAmount: safeNum(detached.vatAmount, 0),
@@ -639,7 +780,19 @@ export async function saveQuotationToCloud(
           updatedAt: nowIso,
           serverCreatedAt: serverTimestamp(),
           serverUpdatedAt: serverTimestamp(),
-        });
+        };
+        if (!legacyCompat) {
+          base.customerName = clampStr(detached.customerName || '', 200);
+          base.customerPhone = clampStr(detached.customerPhone || '', 60);
+          base.customerContactPerson = clampStr(detached.customerContactPerson || '', 150);
+        }
+        return stripUndefined(base);
+      };
+
+      if (!snap.exists()) {
+        opType = OperationType.CREATE;
+        const createPayload = buildCreatePayload(false);
+        lastAttemptedPayload = createPayload;
         try {
           await setDoc(ref, createPayload);
         } catch (createErr) {
@@ -647,17 +800,42 @@ export async function saveQuotationToCloud(
           const checkSnap = await getDoc(ref).catch(() => null);
           if (checkSnap && checkSnap.exists()) {
             opType = OperationType.UPDATE;
-            await updateDoc(ref, stripUndefined(buildUpdatePayload(checkSnap.data())));
+            const upd = stripUndefined(buildUpdatePayload(checkSnap.data(), false));
+            lastAttemptedPayload = upd;
+            await updateDoc(ref, upd);
+          } else if (isPermissionDeniedError(createErr)) {
+            // Automatic fallback if an older live Firestore ruleset omits denormalized customer* fields
+            const legacyPayload = buildCreatePayload(true);
+            lastAttemptedPayload = legacyPayload;
+            await setDoc(ref, legacyPayload);
           } else {
             throw createErr;
           }
         }
       } else {
         opType = OperationType.UPDATE;
-        await updateDoc(ref, stripUndefined(buildUpdatePayload(snap.data())));
+        const upd = stripUndefined(buildUpdatePayload(snap.data(), false));
+        lastAttemptedPayload = upd;
+        try {
+          await updateDoc(ref, upd);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            const legacyUpd = stripUndefined(buildUpdatePayload(snap.data(), true));
+            lastAttemptedPayload = legacyUpd;
+            await updateDoc(ref, legacyUpd);
+          } else {
+            throw updateErr;
+          }
+        }
       }
     } catch (error) {
-      const diag = await buildPermissionDiagnostic(error, resolvedUid, resolvedEmail);
+      const diag = await buildPermissionDiagnostic(
+        error,
+        resolvedUid,
+        resolvedEmail,
+        lastAttemptedPayload,
+        opType === OperationType.CREATE ? docId : undefined
+      );
       handleFirestoreError(error, opType, path, diag);
     }
   });
@@ -688,6 +866,7 @@ export async function saveDocumentSuiteToCloud(
     const detached = await extractPhotosFromDocumentSuite(suite, resolvedUid);
     const nowIso = new Date().toISOString();
     let opType: OperationType = OperationType.GET;
+    let lastAttemptedPayload: Record<string, unknown> | undefined;
 
     try {
       const ref = doc(db, 'documentSuites', docId);
@@ -784,23 +963,33 @@ export async function saveDocumentSuiteToCloud(
           serverCreatedAt: serverTimestamp(),
           serverUpdatedAt: serverTimestamp(),
         });
+        lastAttemptedPayload = createPayload;
         try {
           await setDoc(ref, createPayload);
         } catch (createErr) {
           const checkSnap = await getDoc(ref).catch(() => null);
           if (checkSnap && checkSnap.exists()) {
             opType = OperationType.UPDATE;
-            await updateDoc(ref, stripUndefined(buildUpdatePayload(checkSnap.data())));
+            const upd = stripUndefined(buildUpdatePayload(checkSnap.data()));
+            lastAttemptedPayload = upd;
+            await updateDoc(ref, upd);
           } else {
             throw createErr;
           }
         }
       } else {
         opType = OperationType.UPDATE;
-        await updateDoc(ref, stripUndefined(buildUpdatePayload(snap.data())));
+        const upd = stripUndefined(buildUpdatePayload(snap.data()));
+        lastAttemptedPayload = upd;
+        await updateDoc(ref, upd);
       }
     } catch (error) {
-      const diag = await buildPermissionDiagnostic(error, resolvedUid, resolvedEmail);
+      const diag = await buildPermissionDiagnostic(
+        error,
+        resolvedUid,
+        resolvedEmail,
+        lastAttemptedPayload
+      );
       handleFirestoreError(error, opType, path, diag);
     }
   });

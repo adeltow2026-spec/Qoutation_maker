@@ -4,7 +4,7 @@ import { ProjectDocumentSuite, Quotation } from '../types';
 
 export const PHOTO_REF_PREFIX = 'photo://';
 export type PhotoLookup = Map<string, string> | Record<string, string>;
-const MAX_PHOTO_DATA_URL_LENGTH = 880_000;
+const MAX_PHOTO_DATA_URL_LENGTH = 390_000;
 
 // Fast deterministic hash so uploading the same photo twice reuses the same /photos/{photoId}
 function hashString(str: string): string {
@@ -21,37 +21,47 @@ function hashString(str: string): string {
   return combined.toString(36);
 }
 
-// Re-compresses a dataUrl only if it somehow exceeds the 880 KB safety budget
+// Re-compresses a dataUrl if it exceeds the 390 KB safety budget (well below Firestore's 1 MB & rule 900 KB caps)
 async function ensureWithinPhotoLimit(dataUrl: string): Promise<string> {
   if (dataUrl.length <= MAX_PHOTO_DATA_URL_LENGTH) return dataUrl;
   return new Promise((resolve) => {
     const img = new Image();
     img.onerror = () => resolve(dataUrl.slice(0, MAX_PHOTO_DATA_URL_LENGTH));
     img.onload = () => {
-      const maxDim = 560;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        if (width > height) {
-          height = Math.round((height * maxDim) / width);
-          width = maxDim;
-        } else {
-          width = Math.round((width * maxDim) / height);
-          height = maxDim;
+      const renderAt = (maxDim: number, q: number): string => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
         }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return dataUrl.slice(0, MAX_PHOTO_DATA_URL_LENGTH);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', q);
+      };
+
+      let compressed = renderAt(900, 0.65);
+      if (compressed.length > MAX_PHOTO_DATA_URL_LENGTH) {
+        compressed = renderAt(680, 0.52);
       }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(dataUrl.slice(0, MAX_PHOTO_DATA_URL_LENGTH));
-        return;
+      if (compressed.length > MAX_PHOTO_DATA_URL_LENGTH) {
+        compressed = renderAt(500, 0.42);
       }
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL('image/jpeg', 0.72);
-      resolve(compressed.length <= MAX_PHOTO_DATA_URL_LENGTH ? compressed : compressed.slice(0, MAX_PHOTO_DATA_URL_LENGTH));
+      resolve(
+        compressed.length <= MAX_PHOTO_DATA_URL_LENGTH
+          ? compressed
+          : compressed.slice(0, MAX_PHOTO_DATA_URL_LENGTH)
+      );
     };
     img.src = dataUrl;
   });

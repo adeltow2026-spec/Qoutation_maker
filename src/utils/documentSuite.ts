@@ -1074,7 +1074,12 @@ export function calculateSuiteFinancials(suite: ProjectDocumentSuite) {
 /**
  * Compresses an uploaded image file to a lightweight JPEG data URL for fast multi-device storage & crisp printing.
  */
-export function compressImageFile(file: File, maxDimension = 640, quality = 0.82): Promise<string> {
+export function compressImageFile(
+  file: File,
+  maxDimension = 900,
+  quality = 0.65
+): Promise<string> {
+  const MAX_DATA_URL_CHARS = 390_000;
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file.'));
@@ -1082,28 +1087,36 @@ export function compressImageFile(file: File, maxDimension = 640, quality = 0.82
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file.'));
       img.onload = () => {
-        let { width, height } = img;
-        if (width > maxDimension || height > maxDimension) {
-          if (width > height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
+        const renderAt = (limitDim: number, q: number): string => {
+          let { width, height } = img;
+          if (width > limitDim || height > limitDim) {
+            if (width > height) {
+              height = Math.round((height * limitDim) / width);
+              width = limitDim;
+            } else {
+              width = Math.round((width * limitDim) / height);
+              height = limitDim;
+            }
           }
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return reader.result as string;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', q);
+        };
+
+        let result = renderAt(Math.min(maxDimension, 900), Math.min(quality, 0.65));
+        if (result.length > MAX_DATA_URL_CHARS) {
+          result = renderAt(720, 0.55);
         }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(reader.result as string);
-          return;
+        if (result.length > MAX_DATA_URL_CHARS) {
+          result = renderAt(560, 0.45);
         }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
+        resolve(result);
       };
       img.src = reader.result as string;
     };

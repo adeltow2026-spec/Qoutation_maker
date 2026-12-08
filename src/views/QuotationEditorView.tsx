@@ -239,7 +239,7 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 960, 0.82);
+      const compressed = await compressImageFile(file, 900, 0.65);
       markLocalEdit();
       handleUpdateScopeField(scopeIndex, 'photoUrl', compressed);
     } catch (err) {
