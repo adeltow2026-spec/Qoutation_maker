@@ -1,14 +1,86 @@
+import { toCanvas } from 'html-to-image';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 
 /**
- * Resolves any modern CSS Color 4 expression (oklch, oklab, lab, lch, color-mix, color)
- * into a standard sRGB rgb()/rgba() string via a 1x1 2D canvas.
+ * Browser-native high-DPI PDF export utility using html-to-image (SVG foreignObject -> Canvas -> jsPDF).
  *
- * html2canvas v1.4.1 crashes whenever it parses Tailwind CSS v4's oklch()/color-mix() rules.
- * Rasterizing each color token onto a 1x1 canvas guarantees exact browser-matched sRGB output
- * across Chrome, Edge, Safari, Firefox, and mobile browsers.
+ * Why browser-native rendering instead of html2canvas-first:
+ * - Uses the browser's own CSS, font, flex/grid, and Tailwind CSS v4 (oklch/color-mix) layout engine.
+ * - Eliminates html2canvas v1.4.1 text-baseline shifts, floating bullets, misplaced underlines,
+ *   badge/pill overlaps, and dropped object-contain scope photos.
+ * - Retains an oklch-sanitized html2canvas fallback only if SVG foreignObject rasterization fails.
  */
+
+const yieldToUiThread = (ms = 24) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/**
+ * Waits for web fonts and every <img> inside root to finish loading & decoding
+ * so no company logo or uploaded scope/site photo ever renders blank.
+ */
+async function waitForImagesAndFonts(root: HTMLElement): Promise<void> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([document.fonts.ready.catch(() => {}), yieldToUiThread(1200)]);
+  }
+
+  const imgs = Array.from(root.querySelectorAll<HTMLImageElement>('img'));
+  if (imgs.length === 0) return;
+
+  await Promise.all(
+    imgs.map(async (img) => {
+      if (!img.complete) {
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            const done = () => {
+              img.removeEventListener('load', done);
+              img.removeEventListener('error', done);
+              resolve();
+            };
+            img.addEventListener('load', done);
+            img.addEventListener('error', done);
+          }),
+          yieldToUiThread(4000),
+        ]);
+      }
+      if (typeof img.decode === 'function' && img.naturalWidth > 0) {
+        await Promise.race([img.decode().catch(() => {}), yieldToUiThread(1500)]);
+      }
+    })
+  );
+}
+
+/**
+ * Checks whether a rendered canvas actually contains visible non-white pixels.
+ */
+function hasNonBlankPixels(canvas: HTMLCanvasElement): boolean {
+  if (canvas.width <= 0 || canvas.height <= 0) return false;
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 24;
+    probe.height = 24;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return true;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 24, 24);
+    ctx.drawImage(canvas, 0, 0, 24, 24);
+    const data = ctx.getImageData(0, 0, 24, 24).data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// =========================================================================
+// Fallback html2canvas color sanitizer (used ONLY if browser-native SVG render fails)
+// =========================================================================
 const colorResolveCache = new Map<string, string>();
 let colorProbeCanvas: HTMLCanvasElement | null = null;
 let colorProbeCtx: CanvasRenderingContext2D | null = null;
@@ -32,7 +104,6 @@ function resolveCssColorToRgba(expr: string, fallback = 'rgb(30, 41, 59)'): stri
   if (!ctx) return fallback;
 
   try {
-    // Check if the browser accepts the expression as a valid fillStyle
     ctx.clearRect(0, 0, 1, 1);
     ctx.fillStyle = 'rgba(0, 0, 0, 0)';
     ctx.fillStyle = '#010203';
@@ -65,16 +136,11 @@ function resolveCssColorToRgba(expr: string, fallback = 'rgb(30, 41, 59)'): stri
 
 const UNSUPPORTED_COLOR_FN_RE = /(^|[^a-zA-Z0-9_-])(oklch|oklab|color-mix|lch|lab|color)\s*\(/gi;
 
-/**
- * Replaces every oklch(), oklab(), lch(), lab(), color-mix(), and color() call
- * (including nested parentheses) in a CSS string with browser-resolved rgb()/rgba().
- */
 function sanitizeCssTextForHtml2Canvas(
   cssText: string,
   rootComputedStyle: CSSStyleDeclaration | null
 ): string {
-  if (!cssText) return cssText;
-  if (!/(oklch|oklab|color-mix|\blch\(|\blab\(|\bcolor\()/i.test(cssText)) {
+  if (!cssText || !/(oklch|oklab|color-mix|\blch\(|\blab\(|\bcolor\()/i.test(cssText)) {
     return cssText;
   }
 
@@ -89,7 +155,6 @@ function sanitizeCssTextForHtml2Canvas(
     const openParenIdx = cssText.indexOf('(', fnStart);
     if (openParenIdx === -1) break;
 
-    // Walk balanced parentheses to capture the full expression (including nested color functions)
     let depth = 1;
     let i = openParenIdx + 1;
     while (i < cssText.length && depth > 0) {
@@ -101,7 +166,6 @@ function sanitizeCssTextForHtml2Canvas(
     const fnEnd = i;
     const rawExpr = cssText.slice(fnStart, fnEnd);
 
-    // Resolve any var(--foo) references inside the expression using :root computed values
     let resolvedExpr = rawExpr;
     if (resolvedExpr.includes('var(') && rootComputedStyle) {
       resolvedExpr = resolvedExpr.replace(
@@ -113,13 +177,9 @@ function sanitizeCssTextForHtml2Canvas(
       );
     }
 
-    // If unresolved var() or currentcolor still remains inside color-mix, fall back safely
-    let replacement: string;
-    if (/var\(|currentcolor/i.test(resolvedExpr)) {
-      replacement = 'rgba(15, 23, 42, 0.14)';
-    } else {
-      replacement = resolveCssColorToRgba(resolvedExpr, 'rgb(30, 41, 59)');
-    }
+    const replacement = /var\(|currentcolor/i.test(resolvedExpr)
+      ? 'rgba(15, 23, 42, 0.14)'
+      : resolveCssColorToRgba(resolvedExpr, 'rgb(30, 41, 59)');
 
     out += cssText.slice(cursor, fnStart) + replacement;
     cursor = fnEnd;
@@ -130,10 +190,6 @@ function sanitizeCssTextForHtml2Canvas(
   return out;
 }
 
-/**
- * Collects all same-origin CSS rules from the live document and sanitizes them once per export
- * so multi-page PDF exports don't re-parse Tailwind stylesheets 11 times.
- */
 function buildSanitizedStylesheetBundle(): string {
   const rootStyle =
     typeof window !== 'undefined' ? window.getComputedStyle(document.documentElement) : null;
@@ -149,79 +205,227 @@ function buildSanitizedStylesheetBundle(): string {
       }
       chunks.push(sanitizeCssTextForHtml2Canvas(rawCss, rootStyle));
     } catch {
-      // Cross-origin stylesheets (e.g. Google Fonts) cannot be read via cssRules and don't contain oklch()
+      // Skip cross-origin font stylesheets
     }
   }
 
   return chunks.join('\n');
 }
 
-/**
- * Sanitizes the html2canvas cloned document:
- * 1. Replaces all same-origin <style> and <link rel="stylesheet"> tags with pre-sanitized sRGB CSS.
- * 2. Neutralizes any inline oklch()/color-mix() styles on elements inside the cloned document.
- * 3. Resets any preview CSS transform/scaling on ancestor wrappers ONLY in the clone (zero live DOM mutation, zero ResizeObserver loops).
- */
-function prepareClonedDocument(
-  clonedDoc: Document,
-  sanitizedCssBundle: string,
-  clonedTarget: HTMLElement
-): void {
+async function renderFallbackHtml2Canvas(
+  element: HTMLElement,
+  width: number,
+  height: number,
+  scale: number
+): Promise<HTMLCanvasElement> {
+  const sanitizedCssBundle = buildSanitizedStylesheetBundle();
   const rootStyle =
     typeof window !== 'undefined' ? window.getComputedStyle(document.documentElement) : null;
 
-  // Remove existing inline <style> tags and same-origin <link rel="stylesheet"> tags in the clone
-  clonedDoc.querySelectorAll('style').forEach((el) => el.remove());
-  clonedDoc.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
-    const href = link.getAttribute('href') || '';
-    const isExternalFont = /^https?:\/\/fonts\.googleapis\.com/i.test(href);
-    if (!isExternalFont) {
-      link.remove();
-    }
+  return html2canvas(element, {
+    scale,
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor: '#ffffff',
+    logging: false,
+    windowWidth: Math.max(1024, width + 40),
+    width,
+    height,
+    onclone: (clonedDoc, clonedEl) => {
+      clonedDoc.querySelectorAll('style').forEach((el) => el.remove());
+      clonedDoc.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
+        const href = link.getAttribute('href') || '';
+        if (!/^https?:\/\/fonts\.googleapis\.com/i.test(href)) {
+          link.remove();
+        }
+      });
+
+      const styleEl = clonedDoc.createElement('style');
+      styleEl.textContent = `
+        ${sanitizedCssBundle}
+        .print-paper-sheet { transform: none !important; transition: none !important; }
+        .a4-sheet { box-shadow: none !important; outline: none !important; }
+      `;
+      clonedDoc.head.appendChild(styleEl);
+
+      clonedDoc.querySelectorAll<HTMLElement>('[style]').forEach((el) => {
+        const rawStyle = el.getAttribute('style');
+        if (rawStyle && /(oklch|oklab|color-mix|\blch\(|\blab\(|\bcolor\()/i.test(rawStyle)) {
+          el.setAttribute('style', sanitizeCssTextForHtml2Canvas(rawStyle, rootStyle));
+        }
+      });
+
+      let parent: HTMLElement | null = clonedEl;
+      while (parent && parent !== clonedDoc.body) {
+        if (parent.style.transform && parent.style.transform !== 'none') {
+          parent.style.transform = 'none';
+        }
+        if (parent.style.boxShadow) {
+          parent.style.boxShadow = 'none';
+        }
+        parent = parent.parentElement;
+      }
+    },
   });
-
-  // Inject our single pre-sanitized sRGB stylesheet bundle + clean PDF overrides
-  const styleEl = clonedDoc.createElement('style');
-  styleEl.textContent = `
-    ${sanitizedCssBundle}
-    .print-paper-sheet {
-      transform: none !important;
-      transition: none !important;
-    }
-    .a4-sheet {
-      box-shadow: none !important;
-      outline: none !important;
-      --tw-ring-shadow: 0 0 #0000 !important;
-      --tw-shadow: 0 0 #0000 !important;
-    }
-  `;
-  clonedDoc.head.appendChild(styleEl);
-
-  // Neutralize any inline style attributes containing unsupported color functions
-  clonedDoc.querySelectorAll<HTMLElement>('[style]').forEach((el) => {
-    const rawStyle = el.getAttribute('style');
-    if (rawStyle && /(oklch|oklab|color-mix|\blch\(|\blab\(|\bcolor\()/i.test(rawStyle)) {
-      el.setAttribute('style', sanitizeCssTextForHtml2Canvas(rawStyle, rootStyle));
-    }
-  });
-
-  // Remove any preview CSS transform on ancestors of the target strictly inside the clone
-  let parent: HTMLElement | null = clonedTarget;
-  while (parent && parent !== clonedDoc.body) {
-    if (parent.style.transform && parent.style.transform !== 'none') {
-      parent.style.transform = 'none';
-    }
-    if (parent.style.boxShadow) {
-      parent.style.boxShadow = 'none';
-    }
-    parent = parent.parentElement;
-  }
 }
 
-const yieldToUiThread = (ms = 24) =>
-  new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
+/**
+ * Renders an HTMLElement to a crisp high-DPI canvas using the browser's real rendering engine
+ * (html-to-image), falling back to sanitized html2canvas only if needed.
+ */
+async function renderElementToCanvas(
+  element: HTMLElement,
+  width: number,
+  height: number,
+  pixelRatio: number
+): Promise<HTMLCanvasElement> {
+  await waitForImagesAndFonts(element);
+
+  try {
+    const canvas = await toCanvas(element, {
+      width,
+      height,
+      pixelRatio,
+      backgroundColor: '#ffffff',
+      cacheBust: false,
+      skipFonts: true,
+      style: {
+        transform: 'none',
+        transformOrigin: 'top left',
+        margin: '0',
+        boxShadow: 'none',
+        outline: 'none',
+      },
+    });
+    if (hasNonBlankPixels(canvas)) {
+      return canvas;
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch (nativeErr) {
+    console.warn('[DocuSuit PDF] Native browser rasterizer fell back to html2canvas:', nativeErr);
+  }
+
+  return renderFallbackHtml2Canvas(element, width, height, pixelRatio);
+}
+
+/**
+ * Measures atomic DOM blocks inside a continuous flow element (in unscaled CSS pixels relative
+ * to the element's top edge) so pagination breaks strictly between cards/rows/paragraphs and
+ * NEVER slices through a line of text or an image.
+ */
+interface BlockRange {
+  top: number;
+  bottom: number;
+  height: number;
+}
+
+function collectSmartBreakBlocks(
+  root: HTMLElement,
+  targetWidth: number
+): { majorBlocks: BlockRange[]; lineBlocks: BlockRange[] } {
+  const rootRect = root.getBoundingClientRect();
+  const domScale = rootRect.width > 0 && targetWidth > 0 ? rootRect.width / targetWidth : 1;
+
+  const toRange = (el: HTMLElement): BlockRange | null => {
+    const r = el.getBoundingClientRect();
+    if (r.height <= 0 || r.width <= 0) return null;
+    const top = (r.top - rootRect.top) / domScale;
+    const bottom = (r.bottom - rootRect.top) / domScale;
+    const height = bottom - top;
+    if (!Number.isFinite(top) || !Number.isFinite(bottom) || height <= 0) return null;
+    return { top, bottom, height };
+  };
+
+  const majorSet = new Set<HTMLElement>();
+  root.querySelectorAll<HTMLElement>('.print-avoid-break, tbody > tr').forEach((el) => {
+    majorSet.add(el);
   });
+
+  const majorBlocks: BlockRange[] = [];
+  majorSet.forEach((el) => {
+    const range = toRange(el);
+    if (range && range.height >= 12) {
+      majorBlocks.push(range);
+    }
+  });
+  majorBlocks.sort((a, b) => a.top - b.top);
+
+  const lineBlocks: BlockRange[] = [];
+  root.querySelectorAll<HTMLElement>('p, li, img').forEach((el) => {
+    const range = toRange(el);
+    if (range && range.height >= 6) {
+      lineBlocks.push(range);
+    }
+  });
+  lineBlocks.sort((a, b) => a.top - b.top);
+
+  return { majorBlocks, lineBlocks };
+}
+
+function computeSmartPageSlices(
+  totalHeightCssPx: number,
+  pageCapacityCssPx: number,
+  majorBlocks: BlockRange[],
+  lineBlocks: BlockRange[]
+): Array<{ startY: number; endY: number }> {
+  const slices: Array<{ startY: number; endY: number }> = [];
+  const minSlicePx = Math.max(80, pageCapacityCssPx * 0.32);
+  let cursorY = 0;
+
+  while (cursorY < totalHeightCssPx - 2) {
+    const idealEndY = Math.min(totalHeightCssPx, cursorY + pageCapacityCssPx);
+    if (idealEndY >= totalHeightCssPx - 4) {
+      slices.push({ startY: cursorY, endY: totalHeightCssPx });
+      break;
+    }
+
+    let cutY = idealEndY;
+
+    // 1. Keep whole atomic blocks (.print-avoid-break, table rows) intact whenever they fit on a single page
+    for (let pass = 0; pass < 3; pass++) {
+      let adjusted = false;
+      for (const block of majorBlocks) {
+        if (
+          block.top < cutY &&
+          block.bottom > cutY &&
+          block.height <= pageCapacityCssPx * 0.88 &&
+          block.top >= cursorY + minSlicePx
+        ) {
+          cutY = Math.max(cursorY + minSlicePx, Math.floor(block.top) - 6);
+          adjusted = true;
+          break;
+        }
+      }
+      if (!adjusted) break;
+    }
+
+    // 2. Never slice through an individual paragraph, bullet item, or image
+    for (const line of lineBlocks) {
+      if (
+        line.top < cutY &&
+        line.bottom > cutY &&
+        line.height <= pageCapacityCssPx * 0.85 &&
+        line.top >= cursorY + 40
+      ) {
+        cutY = Math.max(cursorY + 40, Math.floor(line.top) - 3);
+        break;
+      }
+    }
+
+    if (cutY <= cursorY + 20) {
+      cutY = idealEndY;
+    }
+
+    slices.push({ startY: cursorY, endY: cutY });
+    cursorY = cutY;
+
+    // Hard safety cap against malformed DOM loops
+    if (slices.length >= 60) break;
+  }
+
+  return slices;
+}
 
 /**
  * Exports an array of discrete A4 sheet elements (.a4-sheet) ONE PAGE AT A TIME into a crisp A4 PDF.
@@ -234,12 +438,11 @@ export async function exportA4SheetsToPdf(options: {
   jpegQuality?: number;
   onProgress?: (currentPage: number, totalPages: number) => void;
 }): Promise<void> {
-  const { sheets, filename, scale = 1.5, jpegQuality = 0.92, onProgress } = options;
+  const { sheets, filename, scale = 2, jpegQuality = 0.94, onProgress } = options;
   if (!sheets || sheets.length === 0) {
     throw new Error('No printable pages found.');
   }
 
-  const sanitizedCssBundle = buildSanitizedStylesheetBundle();
   const pdf = new jsPDF({
     unit: 'mm',
     format: 'a4',
@@ -255,25 +458,12 @@ export async function exportA4SheetsToPdf(options: {
     if (onProgress) {
       onProgress(idx + 1, sheets.length);
     }
-    // Yield to browser paint/event loop before each sheet so the tab never freezes
     await yieldToUiThread(24);
 
     const sheetWidth = Math.max(sheet.offsetWidth || 794, 794);
-    const sheetHeight = Math.max(sheet.offsetHeight || 1123, 100);
+    const sheetHeight = Math.max(sheet.scrollHeight || sheet.offsetHeight || 1123, 100);
 
-    const canvas = await html2canvas(sheet, {
-      scale,
-      useCORS: true,
-      allowTaint: false,
-      backgroundColor: '#ffffff',
-      logging: false,
-      windowWidth: Math.max(1024, sheetWidth + 40),
-      width: sheetWidth,
-      height: sheetHeight,
-      onclone: (clonedDoc, clonedEl) => {
-        prepareClonedDocument(clonedDoc, sanitizedCssBundle, clonedEl);
-      },
-    });
+    const canvas = await renderElementToCanvas(sheet, sheetWidth, sheetHeight, scale);
 
     if (idx > 0) {
       pdf.addPage('a4', 'portrait');
@@ -284,7 +474,6 @@ export async function exportA4SheetsToPdf(options: {
     let drawW = pageWidthMm;
     let drawH = drawW * renderedRatio;
 
-    // Fit cleanly on a single A4 page if slightly taller than 297mm
     if (drawH > pageHeightMm) {
       const shrink = pageHeightMm / drawH;
       drawH = pageHeightMm;
@@ -294,7 +483,6 @@ export async function exportA4SheetsToPdf(options: {
 
     pdf.addImage(imgData, 'JPEG', offsetX, 0, drawW, drawH, undefined, 'FAST');
 
-    // Immediately release canvas memory
     canvas.width = 0;
     canvas.height = 0;
   }
@@ -304,8 +492,8 @@ export async function exportA4SheetsToPdf(options: {
 }
 
 /**
- * Exports a continuous flow element (e.g. Quotation or Landscape Timeline) to a paginated A4 PDF
- * with Tailwind v4 oklch/color-mix sanitization and zero live-DOM mutation.
+ * Exports a continuous flow element (e.g. Quotation or Landscape Timeline) to a cleanly paginated A4 PDF
+ * using browser-native rendering and DOM-aware page breaks that never slice through text or photos.
  */
 export async function exportFlowElementToPdf(options: {
   element: HTMLElement;
@@ -321,41 +509,49 @@ export async function exportFlowElementToPdf(options: {
     filename,
     orientation = 'portrait',
     marginMm = 8,
-    scale = 1.5,
+    scale = 2,
     jpegQuality = 0.94,
     onProgress,
   } = options;
 
-  if (onProgress) onProgress('Preparing document styles...');
+  if (onProgress) onProgress('Preparing document layout & photos...');
   await yieldToUiThread(24);
 
-  const sanitizedCssBundle = buildSanitizedStylesheetBundle();
   const targetWidth = Math.max(element.offsetWidth || 794, 794);
   const targetHeight = Math.max(element.scrollHeight || element.offsetHeight || 1123, 200);
 
-  // Cap scale automatically on very long quotations so canvas stays well inside browser pixel limits
+  // Measure clean block boundaries BEFORE rasterizing so page breaks never slice text or images
+  const { majorBlocks, lineBlocks } = collectSmartBreakBlocks(element, targetWidth);
+
+  const pageWidthMm = orientation === 'landscape' ? 297 : 210;
+  const pageHeightMm = orientation === 'landscape' ? 210 : 297;
+  const printableW = pageWidthMm - marginMm * 2;
+  const printableH = pageHeightMm - marginMm * 2;
+  const pageCapacityCssPx = (printableH / printableW) * targetWidth;
+
+  const slices = computeSmartPageSlices(
+    targetHeight,
+    pageCapacityCssPx,
+    majorBlocks,
+    lineBlocks
+  );
+
+  // Cap scale automatically on very tall quotations so canvas stays well inside browser pixel limits
   const maxSafeCanvasHeight = 14000;
   const effectiveScale =
     targetHeight * scale > maxSafeCanvasHeight
-      ? Math.max(1, maxSafeCanvasHeight / targetHeight)
+      ? Math.max(1.25, maxSafeCanvasHeight / targetHeight)
       : scale;
 
   if (onProgress) onProgress('Rendering high-resolution pages...');
   await yieldToUiThread(24);
 
-  const fullCanvas = await html2canvas(element, {
-    scale: effectiveScale,
-    useCORS: true,
-    allowTaint: false,
-    backgroundColor: '#ffffff',
-    logging: false,
-    windowWidth: Math.max(1024, targetWidth + 40),
-    width: targetWidth,
-    height: targetHeight,
-    onclone: (clonedDoc, clonedEl) => {
-      prepareClonedDocument(clonedDoc, sanitizedCssBundle, clonedEl);
-    },
-  });
+  const fullCanvas = await renderElementToCanvas(
+    element,
+    targetWidth,
+    targetHeight,
+    effectiveScale
+  );
 
   const pdf = new jsPDF({
     unit: 'mm',
@@ -364,14 +560,9 @@ export async function exportFlowElementToPdf(options: {
     compress: true,
   });
 
-  const pageWidthMm = orientation === 'landscape' ? 297 : 210;
-  const pageHeightMm = orientation === 'landscape' ? 210 : 297;
-  const printableW = pageWidthMm - marginMm * 2;
-  const printableH = pageHeightMm - marginMm * 2;
-
+  const canvasScaleX = fullCanvas.width / targetWidth;
+  const canvasScaleY = fullCanvas.height / targetHeight;
   const pxPerMm = fullCanvas.width / printableW;
-  const sliceHeightPx = Math.max(1, Math.floor(printableH * pxPerMm));
-  const totalPages = Math.max(1, Math.ceil(fullCanvas.height / sliceHeightPx));
 
   const sliceCanvas = document.createElement('canvas');
   const sliceCtx = sliceCanvas.getContext('2d');
@@ -381,15 +572,17 @@ export async function exportFlowElementToPdf(options: {
     throw new Error('Could not create canvas context for PDF pagination.');
   }
 
-  for (let page = 0; page < totalPages; page++) {
-    if (onProgress && totalPages > 1) {
-      onProgress(`Packaging page ${page + 1} of ${totalPages}...`);
+  for (let pageIdx = 0; pageIdx < slices.length; pageIdx++) {
+    if (onProgress && slices.length > 1) {
+      onProgress(`Packaging page ${pageIdx + 1} of ${slices.length}...`);
     }
     await yieldToUiThread(16);
 
-    const srcY = page * sliceHeightPx;
-    const srcH = Math.min(sliceHeightPx, fullCanvas.height - srcY);
-    if (srcH <= 0) break;
+    const { startY, endY } = slices[pageIdx];
+    const srcY = Math.max(0, Math.round(startY * canvasScaleY));
+    const srcBottom = Math.min(fullCanvas.height, Math.round(endY * canvasScaleY));
+    const srcH = srcBottom - srcY;
+    if (srcH <= 0) continue;
 
     sliceCanvas.width = fullCanvas.width;
     sliceCanvas.height = srcH;
@@ -407,16 +600,25 @@ export async function exportFlowElementToPdf(options: {
       srcH
     );
 
-    if (page > 0) {
+    if (pageIdx > 0) {
       pdf.addPage('a4', orientation);
     }
 
-    const sliceHeightMm = srcH / pxPerMm;
+    const sliceHeightMm = Math.min(printableH, srcH / pxPerMm);
+    const sliceWidthMm = (sliceCanvas.width / canvasScaleX / targetWidth) * printableW;
     const imgData = sliceCanvas.toDataURL('image/jpeg', jpegQuality);
-    pdf.addImage(imgData, 'JPEG', marginMm, marginMm, printableW, sliceHeightMm, undefined, 'FAST');
+    pdf.addImage(
+      imgData,
+      'JPEG',
+      marginMm,
+      marginMm,
+      sliceWidthMm,
+      sliceHeightMm,
+      undefined,
+      'FAST'
+    );
   }
 
-  // Release canvas memory
   sliceCanvas.width = 0;
   sliceCanvas.height = 0;
   fullCanvas.width = 0;

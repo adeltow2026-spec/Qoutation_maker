@@ -223,8 +223,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         element: printArea,
         filename: `Quotation-${quotation.quoteNo}.pdf`,
         orientation: 'portrait',
-        marginMm: 8,
-        scale: 1.5,
+        marginMm: 4,
+        scale: 2,
         jpegQuality: 0.94,
         onProgress: (msg) => setFeedbackNotice({ type: 'info', message: msg }),
       });

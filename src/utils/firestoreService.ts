@@ -2,6 +2,7 @@ import { User } from 'firebase/auth';
 import {
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -197,7 +198,17 @@ export async function ensureUserProfileAndApproval(
     8,
     'U'
   );
-  const resolvedIsAdmin = isBootAdmin || Boolean(dirData?.isAdmin === true);
+  // Verify actual /admins/{uid} marker so client isAdmin always matches Firestore Rules isAdmin()
+  let hasAdminDoc = isBootAdmin;
+  if (!isBootAdmin && dirData?.isAdmin === true) {
+    try {
+      const admSnap = await getDoc(doc(db, 'admins', uid));
+      hasAdminDoc = admSnap.exists();
+    } catch {
+      hasAdminDoc = false;
+    }
+  }
+  const resolvedIsAdmin = isBootAdmin || hasAdminDoc;
   const resolvedApproved = resolvedIsAdmin || Boolean(dirData?.approved === true) || invitedApproved;
 
   // 3. Create or activate teamDirectory entry
@@ -536,15 +547,15 @@ function validateQuotationPayloadLocally(
   const idRe = /^[a-zA-Z0-9_-]+$/;
   const keys = Object.keys(payload);
   const reqKeys = [
-    'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'quoteNo', 'customerId', 'project',
-    'address', 'date', 'validUntil', 'salesPerson', 'currency', 'notes', 'scopes',
-    'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'createdAt', 'updatedAt',
-    'serverCreatedAt', 'serverUpdatedAt',
+    'id', 'workspaceId', 'ownerUid', 'quoteNo', 'customerId', 'currency', 'scopes',
+    'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'updatedAt', 'serverUpdatedAt',
   ];
   const allowedKeys = new Set([
     ...reqKeys,
-    'customerName', 'customerPhone', 'customerContactPerson',
+    'ownerEmail', 'customerName', 'customerPhone', 'customerContactPerson',
+    'project', 'address', 'date', 'validUntil', 'salesPerson', 'notes',
     'paymentTerms', 'completionTerms', 'terms', 'templatePhotoUrl', 'templatePhotoCaption',
+    'createdAt', 'serverCreatedAt',
   ]);
   for (const k of reqKeys) {
     if (!(k in payload)) fails.push(`missing:${k}`);
@@ -564,9 +575,9 @@ function validateQuotationPayloadLocally(
     fails.push('bad:quoteNo');
   }
   if (
-    typeof payload.salesPerson !== 'string' ||
-    payload.salesPerson.length < 1 ||
-    payload.salesPerson.length > 120
+    payload.salesPerson !== undefined &&
+    payload.salesPerson !== null &&
+    (typeof payload.salesPerson !== 'string' || payload.salesPerson.length > 120)
   ) {
     fails.push('bad:salesPerson');
   }
@@ -587,12 +598,39 @@ function validateQuotationPayloadLocally(
   return fails;
 }
 
+function buildChangedOnlyUpdate(
+  existingData: Record<string, any> | undefined,
+  fullUpdate: Record<string, unknown>
+): Record<string, unknown> {
+  if (!existingData) return fullUpdate;
+  const changed: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(fullUpdate)) {
+    if (key === 'updatedAt' || key === 'serverUpdatedAt') {
+      changed[key] = val;
+      continue;
+    }
+    const prev = existingData[key];
+    const same =
+      prev === val ||
+      (typeof prev === 'object' &&
+        typeof val === 'object' &&
+        prev !== null &&
+        val !== null &&
+        JSON.stringify(prev) === JSON.stringify(val));
+    if (!same) {
+      changed[key] = val;
+    }
+  }
+  return changed;
+}
+
 async function buildPermissionDiagnostic(
   error: unknown,
   resolvedUid: string,
   ownerEmailSent: string,
   debugPayload?: Record<string, unknown>,
-  quoteIdForCheck?: string
+  quoteIdForCheck?: string,
+  existingData?: Record<string, any>
 ): Promise<string | undefined> {
   if (!isPermissionDeniedError(error)) return undefined;
   const parts: string[] = [];
@@ -625,6 +663,16 @@ async function buildPermissionDiagnostic(
     parts.push('dirReadErr');
   }
 
+  if (existingData) {
+    const ownerMatch = existingData.ownerUid === resolvedUid;
+    if (!ownerMatch) {
+      parts.push(`ownerMatch=false`);
+    }
+    if (!existingData.serverCreatedAt) {
+      parts.push('srvCrt=MISSING');
+    }
+  }
+
   if (debugPayload) {
     const fieldSummary: Record<string, string> = {};
     for (const [k, v] of Object.entries(debugPayload)) {
@@ -640,13 +688,22 @@ async function buildPermissionDiagnostic(
         fieldSummary[k] = `${typeof v}(${String(v)})`;
       }
     }
+    const mergedForCheck = existingData
+      ? { ...existingData, ...debugPayload }
+      : debugPayload;
     const localFails = quoteIdForCheck
-      ? validateQuotationPayloadLocally(debugPayload, quoteIdForCheck, resolvedUid)
+      ? validateQuotationPayloadLocally(mergedForCheck, quoteIdForCheck, resolvedUid)
       : [];
     if (localFails.length > 0) {
       parts.push(`fail=${localFails.slice(0, 3).join('|')}`);
     } else if (quoteIdForCheck) {
       parts.push('payloadOk');
+    }
+    const diffKeys = existingData
+      ? Object.keys(buildChangedOnlyUpdate(existingData, debugPayload))
+      : Object.keys(debugPayload);
+    if (existingData && diffKeys.length > 0) {
+      parts.push(`diff=${diffKeys.slice(0, 4).join(',')}`);
     }
     console.error('[DocuSuit Firestore Permission Diagnostic]', {
       projectId: FIREBASE_PROJECT_ID,
@@ -657,6 +714,9 @@ async function buildPermissionDiagnostic(
       tokenEmail,
       tokenVerified,
       dirApproved,
+      existingOwnerUid: existingData?.ownerUid,
+      existingKeys: existingData ? Object.keys(existingData) : undefined,
+      diffKeys,
       localFails,
       payloadKeys: Object.keys(debugPayload),
       fieldSummary,
@@ -682,10 +742,11 @@ export async function saveQuotationToCloud(
     const nowIso = new Date().toISOString();
     let opType: OperationType = OperationType.GET;
     let lastAttemptedPayload: Record<string, unknown> | undefined;
+    let lastExistingData: Record<string, any> | undefined;
 
     try {
       const ref = doc(db, 'quotations', docId);
-      const snap = await getDoc(ref);
+      const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
 
       const safeScopes = sanitizeScopesForFirestore(detached.scopes);
       const safeTemplatePhotoUrl = stripInlineDataUri(detached.templatePhotoUrl, 500);
@@ -733,18 +794,43 @@ export async function saveQuotationToCloud(
           if (nextQuoteNo !== existingData?.quoteNo) {
             updatePayload.quoteNo = nextQuoteNo;
           }
-        } else if (isAdmin && nextQuoteNo !== existingData?.quoteNo) {
-          updatePayload.quoteNo = nextQuoteNo;
-        }
-
-        // Only Admin can override salesPerson after creation
-        if (isAdmin) {
-          updatePayload.salesPerson = clampStr(
+          // Only Admin can override salesPerson after creation, and only when it actually changed
+          const nextSalesPerson = clampStr(
             (detached.salesPerson || '').trim() || existingData?.salesPerson || 'Team Member',
             120
           );
+          if (isAdmin && nextSalesPerson !== existingData?.salesPerson) {
+            updatePayload.salesPerson = nextSalesPerson;
+          }
         }
         return updatePayload;
+      };
+
+      const runUpdateWithFallbacks = async (existingData: Record<string, any>) => {
+        opType = OperationType.UPDATE;
+        lastExistingData = existingData;
+        if (!isAdmin && existingData?.ownerUid && existingData.ownerUid !== resolvedUid) {
+          throw new Error(
+            'This quotation belongs to another team member (View-Only). Use "Duplicate as My Quote" to edit your own copy.'
+          );
+        }
+        const fullUpd = stripUndefined(buildUpdatePayload(existingData, false));
+        const minimalFullUpd = buildChangedOnlyUpdate(existingData, fullUpd);
+        lastAttemptedPayload = minimalFullUpd;
+        try {
+          await updateDoc(ref, minimalFullUpd);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            const legacyUpd = buildChangedOnlyUpdate(
+              existingData,
+              stripUndefined(buildUpdatePayload(existingData, true))
+            );
+            lastAttemptedPayload = legacyUpd;
+            await updateDoc(ref, legacyUpd);
+          } else {
+            throw updateErr;
+          }
+        }
       };
 
       const buildCreatePayload = (legacyCompat = false): Record<string, unknown> => {
@@ -797,12 +883,11 @@ export async function saveQuotationToCloud(
           await setDoc(ref, createPayload);
         } catch (createErr) {
           // If the doc already existed on the server (e.g. from another tab), switch cleanly to updateDoc
-          const checkSnap = await getDoc(ref).catch(() => null);
+          const checkSnap = await getDocFromServer(ref)
+            .catch(() => getDoc(ref))
+            .catch(() => null);
           if (checkSnap && checkSnap.exists()) {
-            opType = OperationType.UPDATE;
-            const upd = stripUndefined(buildUpdatePayload(checkSnap.data(), false));
-            lastAttemptedPayload = upd;
-            await updateDoc(ref, upd);
+            await runUpdateWithFallbacks(checkSnap.data());
           } else if (isPermissionDeniedError(createErr)) {
             // Automatic fallback if an older live Firestore ruleset omits denormalized customer* fields
             const legacyPayload = buildCreatePayload(true);
@@ -813,20 +898,7 @@ export async function saveQuotationToCloud(
           }
         }
       } else {
-        opType = OperationType.UPDATE;
-        const upd = stripUndefined(buildUpdatePayload(snap.data(), false));
-        lastAttemptedPayload = upd;
-        try {
-          await updateDoc(ref, upd);
-        } catch (updateErr) {
-          if (isPermissionDeniedError(updateErr)) {
-            const legacyUpd = stripUndefined(buildUpdatePayload(snap.data(), true));
-            lastAttemptedPayload = legacyUpd;
-            await updateDoc(ref, legacyUpd);
-          } else {
-            throw updateErr;
-          }
-        }
+        await runUpdateWithFallbacks(snap.data());
       }
     } catch (error) {
       const diag = await buildPermissionDiagnostic(
@@ -834,7 +906,8 @@ export async function saveQuotationToCloud(
         resolvedUid,
         resolvedEmail,
         lastAttemptedPayload,
-        opType === OperationType.CREATE ? docId : undefined
+        docId,
+        lastExistingData
       );
       handleFirestoreError(error, opType, path, diag);
     }
@@ -867,10 +940,11 @@ export async function saveDocumentSuiteToCloud(
     const nowIso = new Date().toISOString();
     let opType: OperationType = OperationType.GET;
     let lastAttemptedPayload: Record<string, unknown> | undefined;
+    let lastExistingData: Record<string, any> | undefined;
 
     try {
       const ref = doc(db, 'documentSuites', docId);
-      const snap = await getDoc(ref);
+      const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
 
       const buildUpdatePayload = (existingData: Record<string, any>): Record<string, unknown> => {
         const existingTerms = existingData?.contract?.terms || {};
@@ -890,10 +964,16 @@ export async function saveDocumentSuiteToCloud(
           'liabilityCapPct',
         ] as const;
 
-        const preservedLockedTerms: Record<string, unknown> = {};
-        for (const key of lockedTermKeys) {
-          if (existingTerms[key] !== undefined) {
-            preservedLockedTerms[key] = existingTerms[key];
+        const nextTerms: Record<string, unknown> = {
+          ...(detached.contract?.terms || {}),
+        };
+        if (!isAdmin) {
+          for (const key of lockedTermKeys) {
+            if (existingTerms[key] !== undefined) {
+              nextTerms[key] = existingTerms[key];
+            } else {
+              delete nextTerms[key];
+            }
           }
         }
 
@@ -905,10 +985,7 @@ export async function saveDocumentSuiteToCloud(
                 detached.contract.contractNo || existingData?.contract?.contractNo || '',
                 80
               ),
-              terms: {
-                ...detached.contract.terms,
-                ...preservedLockedTerms,
-              },
+              terms: nextTerms,
             };
 
         const updatePayload: Record<string, unknown> = {
@@ -928,13 +1005,30 @@ export async function saveDocumentSuiteToCloud(
           serverUpdatedAt: serverTimestamp(),
         };
 
-        if (isAdmin) {
-          updatePayload.createdBy = clampStr(
-            (detached.createdBy || '').trim() || existingData?.createdBy || 'Team Member',
-            120
-          );
+        const nextCreatedBy = clampStr(
+          (detached.createdBy || '').trim() || existingData?.createdBy || 'Team Member',
+          120
+        );
+        if (isAdmin && nextCreatedBy !== existingData?.createdBy) {
+          updatePayload.createdBy = nextCreatedBy;
         }
         return updatePayload;
+      };
+
+      const runSuiteUpdate = async (existingData: Record<string, any>) => {
+        opType = OperationType.UPDATE;
+        lastExistingData = existingData;
+        if (!isAdmin && existingData?.ownerUid && existingData.ownerUid !== resolvedUid) {
+          throw new Error(
+            'This Document Suite belongs to another team member (View-Only). Use "Duplicate as My Contract" to edit your own copy.'
+          );
+        }
+        const upd = buildChangedOnlyUpdate(
+          existingData,
+          stripUndefined(buildUpdatePayload(existingData))
+        );
+        lastAttemptedPayload = upd;
+        await updateDoc(ref, upd);
       };
 
       if (!snap.exists()) {
@@ -967,28 +1061,26 @@ export async function saveDocumentSuiteToCloud(
         try {
           await setDoc(ref, createPayload);
         } catch (createErr) {
-          const checkSnap = await getDoc(ref).catch(() => null);
+          const checkSnap = await getDocFromServer(ref)
+            .catch(() => getDoc(ref))
+            .catch(() => null);
           if (checkSnap && checkSnap.exists()) {
-            opType = OperationType.UPDATE;
-            const upd = stripUndefined(buildUpdatePayload(checkSnap.data()));
-            lastAttemptedPayload = upd;
-            await updateDoc(ref, upd);
+            await runSuiteUpdate(checkSnap.data());
           } else {
             throw createErr;
           }
         }
       } else {
-        opType = OperationType.UPDATE;
-        const upd = stripUndefined(buildUpdatePayload(snap.data()));
-        lastAttemptedPayload = upd;
-        await updateDoc(ref, upd);
+        await runSuiteUpdate(snap.data());
       }
     } catch (error) {
       const diag = await buildPermissionDiagnostic(
         error,
         resolvedUid,
         resolvedEmail,
-        lastAttemptedPayload
+        lastAttemptedPayload,
+        undefined,
+        lastExistingData
       );
       handleFirestoreError(error, opType, path, diag);
     }

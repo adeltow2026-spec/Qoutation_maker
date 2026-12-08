@@ -10,6 +10,7 @@ import {
 import { Landmark, Clock, FileCheck2, Image as ImageIcon, CheckCircle2 } from 'lucide-react';
 import { FormattedDescription } from './FormattedDescription';
 import { sanitizePaymentTerms, sanitizeStandardTerms } from '../utils/storage';
+import { resolvePhotoUrl } from '../utils/firestorePhotos';
 import officialMainLogo from '../assets/images/touch_of_wood_logo_1788191099643.png';
 
 interface PrintQuotationProps {
@@ -85,18 +86,13 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
   const termsCol2 = termsList.slice(halfIndex);
 
   const displayClientName =
-    quotation.customerName !== undefined
-      ? quotation.customerName.trim()
-      : (customer?.name || '').trim();
+    (quotation.customerName || '').trim() || (customer?.name || '').trim();
   const displayContactPerson =
-    quotation.customerContactPerson !== undefined
-      ? quotation.customerContactPerson.trim()
-      : (customer?.contactPerson || '').trim();
+    (quotation.customerContactPerson || '').trim() || (customer?.contactPerson || '').trim();
   const displayPhone =
-    quotation.customerPhone !== undefined
-      ? quotation.customerPhone.trim()
-      : (customer?.phone || '').trim();
-  const displayAddress = (quotation.address || '').trim();
+    (quotation.customerPhone || '').trim() || (customer?.phone || '').trim();
+  const displayAddress =
+    (quotation.address || '').trim() || (customer?.address || '').trim();
 
   return (
     <div
@@ -263,24 +259,27 @@ export const PrintQuotation: React.FC<PrintQuotationProps> = ({
                     <FormattedDescription description={scope.description || ''} isPrint={true} />
 
                     {/* Reference Visual / Technical Drawing */}
-                    {showPhotos && scope.photoUrl && (
-                      <div className="mt-2.5 p-2 bg-slate-50 rounded-lg border border-slate-200/90 inline-block max-w-xs print-avoid-break">
-                        <div className="max-h-36 w-auto overflow-hidden rounded border border-slate-200 bg-white flex items-center justify-center p-1">
-                          <img
-                            src={scope.photoUrl}
-                            alt={scope.photoCaption || `${scope.name} Reference Drawing`}
-                            className="max-h-32 w-auto max-w-full object-contain mx-auto rounded"
-                            referrerPolicy="no-referrer"
-                          />
-                        </div>
-                        {scope.photoCaption && (
-                          <div className="text-[9.5px] font-medium text-slate-600 mt-1 text-center flex items-center justify-center gap-1">
-                            <ImageIcon className="w-3 h-3 text-slate-400" />
-                            <span>{scope.photoCaption}</span>
+                    {(() => {
+                      const resolvedPhoto = resolvePhotoUrl(scope.photoUrl);
+                      if (!showPhotos || !resolvedPhoto) return null;
+                      return (
+                        <div className="mt-2.5 p-2 bg-slate-50 rounded-lg border border-slate-200/90 inline-block max-w-[280px] print-avoid-break">
+                          <div className="overflow-hidden rounded border border-slate-200 bg-white p-1">
+                            <img
+                              src={resolvedPhoto}
+                              alt={scope.photoCaption || `${scope.name} Reference Drawing`}
+                              className="block max-h-36 max-w-[260px] w-auto h-auto mx-auto rounded"
+                            />
                           </div>
-                        )}
-                      </div>
-                    )}
+                          {scope.photoCaption && (
+                            <div className="text-[9.5px] font-medium text-slate-600 mt-1 text-center flex items-center justify-center gap-1">
+                              <ImageIcon className="w-3 h-3 text-slate-400 shrink-0" />
+                              <span>{scope.photoCaption}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="py-3 px-3 text-center font-bold text-slate-800">{scope.qty}</td>
                   <td className="py-3 px-3 text-center text-slate-600 font-medium">{scope.unit}</td>

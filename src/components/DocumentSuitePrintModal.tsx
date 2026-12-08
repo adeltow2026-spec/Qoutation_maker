@@ -200,8 +200,8 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
         await exportA4SheetsToPdf({
           sheets,
           filename: docMeta.filename,
-          scale: 1.5,
-          jpegQuality: 0.92,
+          scale: 2,
+          jpegQuality: 0.94,
           onProgress: (current, total) => {
             setFeedback({
               type: 'info',
@@ -214,8 +214,8 @@ export const DocumentSuitePrintModal: React.FC<DocumentSuitePrintModalProps> = (
           element: printArea,
           filename: docMeta.filename,
           orientation: 'portrait',
-          marginMm: 6,
-          scale: 1.5,
+          marginMm: 4,
+          scale: 2,
           onProgress: (msg) => setFeedback({ type: 'info', message: msg }),
         });
       }

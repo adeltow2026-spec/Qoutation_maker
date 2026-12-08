@@ -256,7 +256,7 @@ export default function App() {
               quotePrefix: data.quotePrefix || '',
               approved: Boolean(data.approved),
               isAdmin:
-                Boolean(data.isAdmin) || isBootstrappedAdminEmail(firebaseUser.email),
+                res.isAdmin || isBootstrappedAdminEmail(firebaseUser.email),
             });
           },
           (err) => {

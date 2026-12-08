@@ -228,10 +228,8 @@ service cloud.firestore {
 
     function isValidQuotation(data, quoteId) {
       return data.keys().hasAll([
-          'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'quoteNo', 'customerId', 'project',
-          'address', 'date', 'validUntil', 'salesPerson', 'currency', 'notes', 'scopes',
-          'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'createdAt', 'updatedAt',
-          'serverCreatedAt', 'serverUpdatedAt'
+          'id', 'workspaceId', 'ownerUid', 'quoteNo', 'customerId', 'currency', 'scopes',
+          'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'updatedAt', 'serverUpdatedAt'
         ]) &&
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'quoteNo', 'customerId', 'customerName',
@@ -244,19 +242,19 @@ service cloud.firestore {
         isValidId(data.id) && data.id == quoteId &&
         isValidWorkspace(data) &&
         isValidId(data.ownerUid) &&
-        isReqString(data, 'ownerEmail', 0, 254) &&
+        isOptString(data, 'ownerEmail', 254) &&
         isReqString(data, 'quoteNo', 1, 80) &&
         data.customerId is number &&
         isOptString(data, 'customerName', 200) &&
         isOptString(data, 'customerPhone', 60) &&
         isOptString(data, 'customerContactPerson', 150) &&
-        isReqString(data, 'project', 0, 300) &&
-        isReqString(data, 'address', 0, 500) &&
-        isReqString(data, 'date', 0, 32) &&
-        isReqString(data, 'validUntil', 0, 32) &&
-        isReqString(data, 'salesPerson', 1, 120) &&
+        isOptString(data, 'project', 300) &&
+        isOptString(data, 'address', 500) &&
+        isOptString(data, 'date', 32) &&
+        isOptString(data, 'validUntil', 32) &&
+        isOptString(data, 'salesPerson', 120) &&
         isReqString(data, 'currency', 1, 16) &&
-        isReqString(data, 'notes', 0, 10000) &&
+        isOptString(data, 'notes', 10000) &&
         isOptString(data, 'paymentTerms', 5000) &&
         isOptString(data, 'completionTerms', 3000) &&
         isOptString(data, 'terms', 12000) &&
@@ -269,17 +267,16 @@ service cloud.firestore {
         data.vatAmount is number &&
         data.total is number &&
         data.status in ['Draft', 'Sent', 'Approved', 'Rejected'] &&
-        isReqString(data, 'createdAt', 1, 64) &&
+        isOptString(data, 'createdAt', 64) &&
         isReqString(data, 'updatedAt', 1, 64) &&
-        data.serverCreatedAt is timestamp &&
+        (!('serverCreatedAt' in data) || data.serverCreatedAt is timestamp) &&
         data.serverUpdatedAt is timestamp;
     }
 
     function isValidDocumentSuite(data, suiteId) {
       return data.keys().hasAll([
-          'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'projectTitle', 'createdBy',
-          'createdAt', 'updatedAt', 'contract', 'sampleConfirmations', 'variationOrders',
-          'finishCertificates', 'serverCreatedAt', 'serverUpdatedAt'
+          'id', 'workspaceId', 'ownerUid', 'updatedAt', 'contract', 'sampleConfirmations',
+          'variationOrders', 'finishCertificates', 'serverUpdatedAt'
         ]) &&
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerUid', 'ownerEmail', 'linkedQuotationId', 'linkedQuotationIds',
@@ -290,19 +287,19 @@ service cloud.firestore {
         isValidId(data.id) && data.id == suiteId &&
         isValidWorkspace(data) &&
         isValidId(data.ownerUid) &&
-        isReqString(data, 'ownerEmail', 0, 254) &&
+        isOptString(data, 'ownerEmail', 254) &&
         isOptString(data, 'linkedQuotationId', 128) &&
         (!('linkedQuotationIds' in data) || data.linkedQuotationIds == null || (data.linkedQuotationIds is list && data.linkedQuotationIds.size() <= 50 && (data.linkedQuotationIds.size() == 0 || data.linkedQuotationIds[0] is string))) &&
-        isReqString(data, 'projectTitle', 0, 300) &&
-        isReqString(data, 'createdBy', 1, 120) &&
-        isReqString(data, 'createdAt', 1, 64) &&
+        isOptString(data, 'projectTitle', 300) &&
+        isOptString(data, 'createdBy', 120) &&
+        isOptString(data, 'createdAt', 64) &&
         isReqString(data, 'updatedAt', 1, 64) &&
         data.contract is map &&
         data.sampleConfirmations is list && data.sampleConfirmations.size() <= 50 &&
         data.variationOrders is list && data.variationOrders.size() <= 100 &&
         data.finishCertificates is list && data.finishCertificates.size() <= 50 &&
         (!('progressionReports' in data) || data.progressionReports == null || (data.progressionReports is list && data.progressionReports.size() <= 100)) &&
-        data.serverCreatedAt is timestamp &&
+        (!('serverCreatedAt' in data) || data.serverCreatedAt is timestamp) &&
         data.serverUpdatedAt is timestamp;
     }
 
@@ -348,7 +345,7 @@ service cloud.firestore {
         isReqString(data, 'currency', 1, 16) &&
         isReqString(data, 'printedByUserId', 1, 128) &&
         isReqString(data, 'printedByUserName', 1, 120) &&
-        isReqString(data, 'printedByUserEmail', 3, 254) &&
+        isReqString(data, 'printedByUserEmail', 0, 254) &&
         data.actionType in ['print', 'pdf_download'] &&
         data.emailNotificationSent is bool &&
         isOptString(data, 'emailNotificationError', 500) &&
@@ -523,7 +520,7 @@ service cloud.firestore {
       allow delete: if isValidId(productId) && (isAdmin() || (isApprovedMember() && existing().ownerUid == request.auth.uid));
     }
 
-    // 8. Quotations (Search & View by team; Edit/Delete strictly Owner or Admin; quoteNo & salesPerson immutable)
+    // 8. Quotations (Search & View by team; Edit/Delete strictly Owner or Admin; salesPerson immutable for non-admin)
     match /quotations/{quoteId} {
       allow get: if isValidId(quoteId) && isApprovedMember();
       allow list: if isVerified() && resource.data.workspaceId == 'tow_main' && isApprovedMember();
@@ -535,15 +532,15 @@ service cloud.firestore {
       allow update: if isValidId(quoteId) && isValidQuotation(incoming(), quoteId) &&
         incoming().id == existing().id &&
         incoming().workspaceId == existing().workspaceId &&
-        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        (!('serverCreatedAt' in existing()) || incoming().serverCreatedAt == existing().serverCreatedAt) &&
         incoming().serverUpdatedAt == request.time && (
           isAdmin() ||
           (
             isApprovedMember() &&
             existing().ownerUid == request.auth.uid &&
             incoming().ownerUid == existing().ownerUid &&
-            incoming().ownerEmail == existing().ownerEmail &&
-            incoming().salesPerson == existing().salesPerson &&
+            (!('ownerEmail' in existing()) || incoming().ownerEmail == existing().ownerEmail) &&
+            (!('salesPerson' in existing()) || incoming().salesPerson == existing().salesPerson) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'quoteNo', 'customerId', 'customerName', 'customerPhone', 'customerContactPerson',
               'project', 'address', 'date', 'validUntil',
@@ -568,15 +565,15 @@ service cloud.firestore {
       allow update: if isValidId(suiteId) && isValidDocumentSuite(incoming(), suiteId) &&
         incoming().id == existing().id &&
         incoming().workspaceId == existing().workspaceId &&
-        incoming().serverCreatedAt == existing().serverCreatedAt &&
+        (!('serverCreatedAt' in existing()) || incoming().serverCreatedAt == existing().serverCreatedAt) &&
         incoming().serverUpdatedAt == request.time && (
           isAdmin() ||
           (
             isApprovedMember() &&
             existing().ownerUid == request.auth.uid &&
             incoming().ownerUid == existing().ownerUid &&
-            incoming().ownerEmail == existing().ownerEmail &&
-            incoming().createdBy == existing().createdBy &&
+            (!('ownerEmail' in existing()) || incoming().ownerEmail == existing().ownerEmail) &&
+            (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
             contractLockedTermsUnchanged() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'linkedQuotationId', 'linkedQuotationIds', 'projectTitle', 'updatedAt',
