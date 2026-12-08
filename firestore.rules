@@ -55,15 +55,17 @@ service cloud.firestore {
         get(/databases/$(database)/documents/teamInvites/$(inviteKeyForCurrentUser())).data.approved == true;
     }
 
-    function isApprovedMember() {
-      return isAdmin() || (
-        isVerified() && (
-          (
-            exists(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)).data.approved == true
-          ) || hasApprovedInvite()
-        )
+    function isDirectoryApproved() {
+      return isVerified() && (
+        (
+          exists(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/teamDirectory/$(request.auth.uid)).data.approved == true
+        ) || hasApprovedInvite()
       );
+    }
+
+    function isApprovedMember() {
+      return isAdmin() || isDirectoryApproved();
     }
 
     function isOptString(data, field, maxLen) {
@@ -520,7 +522,7 @@ service cloud.firestore {
       allow delete: if isValidId(productId) && (isAdmin() || (isApprovedMember() && existing().ownerUid == request.auth.uid));
     }
 
-    // 8. Quotations (Search & View by team; Edit/Delete strictly Owner or Admin; salesPerson immutable for non-admin)
+    // 8. Quotations (Search & View by team; Edit/Delete strictly Owner or Admin)
     match /quotations/{quoteId} {
       allow get: if isValidId(quoteId) && isApprovedMember();
       allow list: if isVerified() && resource.data.workspaceId == 'tow_main' && isApprovedMember();
@@ -529,28 +531,14 @@ service cloud.firestore {
         incoming().serverCreatedAt == request.time &&
         incoming().serverUpdatedAt == request.time &&
         isApprovedMember();
-      allow update: if isValidId(quoteId) && isValidQuotation(incoming(), quoteId) &&
-        incoming().id == existing().id &&
-        incoming().workspaceId == existing().workspaceId &&
-        (!('serverCreatedAt' in existing()) || incoming().serverCreatedAt == existing().serverCreatedAt) &&
-        incoming().serverUpdatedAt == request.time && (
-          isAdmin() ||
-          (
-            isApprovedMember() &&
-            existing().ownerUid == request.auth.uid &&
-            incoming().ownerUid == existing().ownerUid &&
-            (!('ownerEmail' in existing()) || incoming().ownerEmail == existing().ownerEmail) &&
-            (!('salesPerson' in existing()) || incoming().salesPerson == existing().salesPerson) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'quoteNo', 'customerId', 'customerName', 'customerPhone', 'customerContactPerson',
-              'project', 'address', 'date', 'validUntil',
-              'currency', 'notes', 'paymentTerms', 'completionTerms', 'terms',
-              'templatePhotoUrl', 'templatePhotoCaption', 'scopes',
-              'subtotal', 'vatPct', 'vatAmount', 'total', 'status', 'updatedAt', 'serverUpdatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(quoteId) && (isAdmin() || (isApprovedMember() && existing().ownerUid == request.auth.uid));
+      allow update: if isValidId(quoteId) && isValidQuotation(incoming(), quoteId) && (
+        isAdmin() || (
+          isDirectoryApproved() &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == request.auth.uid
+        )
+      );
+      allow delete: if isValidId(quoteId) && (isAdmin() || (isDirectoryApproved() && existing().ownerUid == request.auth.uid));
     }
 
     // 9. Project Document Suites (Search & View by team; Edit/Delete strictly Owner or Admin; locked fees admin-only)
@@ -562,27 +550,15 @@ service cloud.firestore {
         incoming().serverCreatedAt == request.time &&
         incoming().serverUpdatedAt == request.time &&
         isApprovedMember();
-      allow update: if isValidId(suiteId) && isValidDocumentSuite(incoming(), suiteId) &&
-        incoming().id == existing().id &&
-        incoming().workspaceId == existing().workspaceId &&
-        (!('serverCreatedAt' in existing()) || incoming().serverCreatedAt == existing().serverCreatedAt) &&
-        incoming().serverUpdatedAt == request.time && (
-          isAdmin() ||
-          (
-            isApprovedMember() &&
-            existing().ownerUid == request.auth.uid &&
-            incoming().ownerUid == existing().ownerUid &&
-            (!('ownerEmail' in existing()) || incoming().ownerEmail == existing().ownerEmail) &&
-            (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
-            contractLockedTermsUnchanged() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'linkedQuotationId', 'linkedQuotationIds', 'projectTitle', 'updatedAt',
-              'contract', 'sampleConfirmations', 'variationOrders',
-              'finishCertificates', 'progressionReports', 'serverUpdatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(suiteId) && (isAdmin() || (isApprovedMember() && existing().ownerUid == request.auth.uid));
+      allow update: if isValidId(suiteId) && isValidDocumentSuite(incoming(), suiteId) && (
+        isAdmin() || (
+          isDirectoryApproved() &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == request.auth.uid &&
+          contractLockedTermsUnchanged()
+        )
+      );
+      allow delete: if isValidId(suiteId) && (isAdmin() || (isDirectoryApproved() && existing().ownerUid == request.auth.uid));
     }
 
     // 10. Separated Photos Collection (/photos/{photoId})

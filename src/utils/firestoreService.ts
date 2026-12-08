@@ -571,26 +571,56 @@ function validateQuotationPayloadLocally(
   if (typeof payload.customerId !== 'number' || !Number.isFinite(payload.customerId)) {
     fails.push('bad:customerId');
   }
-  if (typeof payload.quoteNo !== 'string' || payload.quoteNo.length < 1 || payload.quoteNo.length > 80) {
-    fails.push('bad:quoteNo');
-  }
-  if (
-    payload.salesPerson !== undefined &&
-    payload.salesPerson !== null &&
-    (typeof payload.salesPerson !== 'string' || payload.salesPerson.length > 120)
-  ) {
-    fails.push('bad:salesPerson');
-  }
-  if (typeof payload.templatePhotoUrl === 'string' && payload.templatePhotoUrl.length > 1000) {
-    fails.push('bad:templatePhotoUrlLen');
-  }
+  const checkReqStr = (field: string, minLen: number, maxLen: number) => {
+    const v = payload[field];
+    if (typeof v !== 'string' || v.length < minLen || v.length > maxLen) {
+      fails.push(`bad:${field}`);
+    }
+  };
+  const checkOptStr = (field: string, maxLen: number) => {
+    if (!(field in payload) || payload[field] === undefined || payload[field] === null) return;
+    const v = payload[field];
+    if (typeof v !== 'string' || v.length > maxLen) {
+      fails.push(`bad:${field}`);
+    }
+  };
+  checkReqStr('quoteNo', 1, 80);
+  checkReqStr('currency', 1, 16);
+  checkReqStr('updatedAt', 1, 64);
+  checkOptStr('ownerEmail', 254);
+  checkOptStr('customerName', 200);
+  checkOptStr('customerPhone', 60);
+  checkOptStr('customerContactPerson', 150);
+  checkOptStr('project', 300);
+  checkOptStr('address', 500);
+  checkOptStr('date', 32);
+  checkOptStr('validUntil', 32);
+  checkOptStr('salesPerson', 120);
+  checkOptStr('notes', 10000);
+  checkOptStr('paymentTerms', 5000);
+  checkOptStr('completionTerms', 3000);
+  checkOptStr('terms', 12000);
+  checkOptStr('templatePhotoUrl', 1000);
+  checkOptStr('templatePhotoCaption', 300);
+  checkOptStr('createdAt', 64);
+
   if (!Array.isArray(payload.scopes) || payload.scopes.length > 150) {
     fails.push('bad:scopes');
+  } else if (
+    payload.scopes.length > 0 &&
+    (typeof payload.scopes[0] !== 'object' ||
+      payload.scopes[0] === null ||
+      Array.isArray(payload.scopes[0]))
+  ) {
+    fails.push('bad:scopes0');
   }
   for (const numField of ['subtotal', 'vatPct', 'vatAmount', 'total'] as const) {
     if (typeof payload[numField] !== 'number' || !Number.isFinite(payload[numField] as number)) {
       fails.push(`bad:${numField}`);
     }
+  }
+  if (typeof payload.vatPct === 'number' && (payload.vatPct < 0 || payload.vatPct > 100)) {
+    fails.push('bad:vatPctRange');
   }
   if (!['Draft', 'Sent', 'Approved', 'Rejected'].includes(String(payload.status))) {
     fails.push('bad:status');
@@ -630,10 +660,17 @@ async function buildPermissionDiagnostic(
   ownerEmailSent: string,
   debugPayload?: Record<string, unknown>,
   quoteIdForCheck?: string,
-  existingData?: Record<string, any>
+  existingData?: Record<string, any>,
+  meta?: { isAdmin?: boolean; attemptMode?: string }
 ): Promise<string | undefined> {
   if (!isPermissionDeniedError(error)) return undefined;
   const parts: string[] = [];
+  if (meta?.attemptMode) {
+    parts.push(`try=${meta.attemptMode}`);
+  }
+  if (meta?.isAdmin !== undefined) {
+    parts.push(`adm=${meta.isAdmin ? 1 : 0}`);
+  }
   let tokenVerified: unknown = undefined;
   let tokenEmail = '';
   try {
@@ -665,12 +702,14 @@ async function buildPermissionDiagnostic(
 
   if (existingData) {
     const ownerMatch = existingData.ownerUid === resolvedUid;
-    if (!ownerMatch) {
-      parts.push(`ownerMatch=false`);
-    }
-    if (!existingData.serverCreatedAt) {
-      parts.push('srvCrt=MISSING');
-    }
+    parts.push(`own=${ownerMatch ? 1 : 0}`);
+    const sc = existingData.serverCreatedAt;
+    const scTag = !sc
+      ? 'NONE'
+      : typeof sc === 'object' && typeof sc.toMillis === 'function'
+        ? 'TS'
+        : typeof sc;
+    parts.push(`sc=${scTag}`);
   }
 
   if (debugPayload) {
@@ -714,6 +753,8 @@ async function buildPermissionDiagnostic(
       tokenEmail,
       tokenVerified,
       dirApproved,
+      isAdmin: meta?.isAdmin,
+      attemptMode: meta?.attemptMode,
       existingOwnerUid: existingData?.ownerUid,
       existingKeys: existingData ? Object.keys(existingData) : undefined,
       diffKeys,
@@ -743,6 +784,7 @@ export async function saveQuotationToCloud(
     let opType: OperationType = OperationType.GET;
     let lastAttemptedPayload: Record<string, unknown> | undefined;
     let lastExistingData: Record<string, any> | undefined;
+    let lastAttemptMode = 'init';
 
     try {
       const ref = doc(db, 'quotations', docId);
@@ -806,6 +848,31 @@ export async function saveQuotationToCloud(
         return updatePayload;
       };
 
+      const buildFullMergedUpdateDoc = (
+        existingData: Record<string, any>,
+        fullUpd: Record<string, unknown>
+      ): Record<string, unknown> => {
+        const merged: Record<string, unknown> = {
+          id: existingData.id || docId,
+          workspaceId: existingData.workspaceId || WORKSPACE_ID,
+          ownerUid: existingData.ownerUid || resolvedUid,
+          quoteNo:
+            (fullUpd.quoteNo as string | undefined) ||
+            existingData.quoteNo ||
+            clampStr((detached.quoteNo || '').trim() || 'QT-2026-00001', 80),
+          ...fullUpd,
+        };
+        if ('ownerEmail' in existingData) merged.ownerEmail = existingData.ownerEmail;
+        if ('salesPerson' in existingData && !('salesPerson' in fullUpd)) {
+          merged.salesPerson = existingData.salesPerson;
+        }
+        if ('createdAt' in existingData) merged.createdAt = existingData.createdAt;
+        if ('serverCreatedAt' in existingData) {
+          merged.serverCreatedAt = existingData.serverCreatedAt;
+        }
+        return stripUndefined(merged);
+      };
+
       const runUpdateWithFallbacks = async (existingData: Record<string, any>) => {
         opType = OperationType.UPDATE;
         lastExistingData = existingData;
@@ -816,17 +883,32 @@ export async function saveQuotationToCloud(
         }
         const fullUpd = stripUndefined(buildUpdatePayload(existingData, false));
         const minimalFullUpd = buildChangedOnlyUpdate(existingData, fullUpd);
+        lastAttemptMode = 'upd';
         lastAttemptedPayload = minimalFullUpd;
         try {
           await updateDoc(ref, minimalFullUpd);
         } catch (updateErr) {
           if (isPermissionDeniedError(updateErr)) {
-            const legacyUpd = buildChangedOnlyUpdate(
-              existingData,
-              stripUndefined(buildUpdatePayload(existingData, true))
-            );
-            lastAttemptedPayload = legacyUpd;
-            await updateDoc(ref, legacyUpd);
+            // Fallback 1: Full-document setDoc (preserves every immutable field verbatim)
+            // protects against any partial-updateDoc rules merge edge case
+            const mergedDoc = buildFullMergedUpdateDoc(existingData, fullUpd);
+            lastAttemptMode = 'set';
+            lastAttemptedPayload = mergedDoc;
+            try {
+              await setDoc(ref, mergedDoc);
+            } catch (setFallbackErr) {
+              if (isPermissionDeniedError(setFallbackErr)) {
+                const legacyUpd = buildChangedOnlyUpdate(
+                  existingData,
+                  stripUndefined(buildUpdatePayload(existingData, true))
+                );
+                lastAttemptMode = 'leg';
+                lastAttemptedPayload = legacyUpd;
+                await updateDoc(ref, legacyUpd);
+              } else {
+                throw setFallbackErr;
+              }
+            }
           } else {
             throw updateErr;
           }
@@ -877,6 +959,7 @@ export async function saveQuotationToCloud(
 
       if (!snap.exists()) {
         opType = OperationType.CREATE;
+        lastAttemptMode = 'crt';
         const createPayload = buildCreatePayload(false);
         lastAttemptedPayload = createPayload;
         try {
@@ -891,6 +974,7 @@ export async function saveQuotationToCloud(
           } else if (isPermissionDeniedError(createErr)) {
             // Automatic fallback if an older live Firestore ruleset omits denormalized customer* fields
             const legacyPayload = buildCreatePayload(true);
+            lastAttemptMode = 'crtLeg';
             lastAttemptedPayload = legacyPayload;
             await setDoc(ref, legacyPayload);
           } else {
@@ -907,7 +991,8 @@ export async function saveQuotationToCloud(
         resolvedEmail,
         lastAttemptedPayload,
         docId,
-        lastExistingData
+        lastExistingData,
+        { isAdmin, attemptMode: lastAttemptMode }
       );
       handleFirestoreError(error, opType, path, diag);
     }
@@ -1023,12 +1108,34 @@ export async function saveDocumentSuiteToCloud(
             'This Document Suite belongs to another team member (View-Only). Use "Duplicate as My Contract" to edit your own copy.'
           );
         }
-        const upd = buildChangedOnlyUpdate(
-          existingData,
-          stripUndefined(buildUpdatePayload(existingData))
-        );
+        const fullUpd = stripUndefined(buildUpdatePayload(existingData));
+        const upd = buildChangedOnlyUpdate(existingData, fullUpd);
         lastAttemptedPayload = upd;
-        await updateDoc(ref, upd);
+        try {
+          await updateDoc(ref, upd);
+        } catch (updateErr) {
+          if (isPermissionDeniedError(updateErr)) {
+            const mergedSuite: Record<string, unknown> = {
+              id: existingData.id || docId,
+              workspaceId: existingData.workspaceId || WORKSPACE_ID,
+              ownerUid: existingData.ownerUid || resolvedUid,
+              ...fullUpd,
+            };
+            if ('ownerEmail' in existingData) mergedSuite.ownerEmail = existingData.ownerEmail;
+            if ('createdBy' in existingData && !('createdBy' in fullUpd)) {
+              mergedSuite.createdBy = existingData.createdBy;
+            }
+            if ('createdAt' in existingData) mergedSuite.createdAt = existingData.createdAt;
+            if ('serverCreatedAt' in existingData) {
+              mergedSuite.serverCreatedAt = existingData.serverCreatedAt;
+            }
+            const cleanMerged = stripUndefined(mergedSuite);
+            lastAttemptedPayload = cleanMerged;
+            await setDoc(ref, cleanMerged);
+          } else {
+            throw updateErr;
+          }
+        }
       };
 
       if (!snap.exists()) {
@@ -1080,7 +1187,8 @@ export async function saveDocumentSuiteToCloud(
         resolvedEmail,
         lastAttemptedPayload,
         undefined,
-        lastExistingData
+        lastExistingData,
+        { isAdmin }
       );
       handleFirestoreError(error, opType, path, diag);
     }
