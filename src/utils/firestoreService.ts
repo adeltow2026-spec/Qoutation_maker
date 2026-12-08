@@ -539,13 +539,13 @@ export async function saveQuotationToCloud(
         status: ['Draft', 'Sent', 'Approved', 'Rejected'].includes(detached.status)
           ? detached.status
           : 'Draft',
+        quoteNo: clampStr(detached.quoteNo || snap.data().quoteNo, 80),
         updatedAt: nowIso,
         serverUpdatedAt: serverTimestamp(),
       };
 
-      // Only Admin can override quoteNo or salesPerson after creation
+      // Only Admin can override salesPerson after creation
       if (isAdmin) {
-        updatePayload.quoteNo = clampStr(detached.quoteNo || snap.data().quoteNo, 80);
         updatePayload.salesPerson = clampStr(detached.salesPerson || snap.data().salesPerson, 120);
       }
 
@@ -608,12 +608,16 @@ export async function saveDocumentSuiteToCloud(
       await setDoc(ref, createPayload);
     } else {
       const existingData = snap.data();
-      // Preserve contractNo & locked contract terms for non-admin updates
+      // Preserve locked contract terms (fixed fees & warranty) for non-admin updates,
+      // while allowing owners to edit their own contractNo
       const nextContract = isAdmin
         ? detached.contract
         : {
             ...detached.contract,
-            contractNo: existingData?.contract?.contractNo || detached.contract.contractNo,
+            contractNo: clampStr(
+              detached.contract.contractNo || existingData?.contract?.contractNo || '',
+              80
+            ),
             terms: {
               ...detached.contract.terms,
               ...(existingData?.contract?.terms

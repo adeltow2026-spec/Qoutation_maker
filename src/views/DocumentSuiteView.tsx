@@ -71,6 +71,7 @@ import {
   ShieldCheck,
   Trash2,
   TrendingUp,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -163,17 +164,14 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
   const [activeTab, setActiveTab] = useState<SuiteTab>('contract');
   const [search, setSearch] = useState('');
 
-  // Private Management Timeline Tab (Strictly adel.tow.2026@gmail.com + account password protected)
+  // Project Timeline View Mode (available to all approved team members & Admin)
   const [directoryViewMode, setDirectoryViewMode] = useState<'projects' | 'timeline'>('projects');
-  const [isTimelineUnlocked, setIsTimelineUnlocked] = useState<boolean>(false);
+  const [isContractNoUnlocked, setIsContractNoUnlocked] = useState<boolean>(false);
 
-  // Re-lock and reset private tab immediately if active user switches
+  // Reset contract number lock whenever active suite changes
   useEffect(() => {
-    setIsTimelineUnlocked(false);
-    if (!canEditManagementLocks) {
-      setDirectoryViewMode('projects');
-    }
-  }, [currentUser.id, canEditManagementLocks]);
+    setIsContractNoUnlocked(false);
+  }, [activeSuiteId]);
 
   const holidayDates = useMemo(() => resolveHolidayDates(settings), [settings]);
 
@@ -359,6 +357,13 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
     ) => {
       const target = suites.find((s) => s.id === suiteId);
       if (!target) return;
+      const canEditTarget =
+        canEditManagementLocks ||
+        Boolean(currentUser.isAdmin) ||
+        !target.ownerUid ||
+        target.ownerUid === currentUser.id ||
+        target.ownerUid === currentUser.uid;
+      if (!canEditTarget) return;
       onSaveSuite(
         {
           ...target,
@@ -374,53 +379,50 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
 
     return (
       <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
-        {/* Top Mode Switcher — Private Management Timeline Tab ONLY visible to adel.tow.2026@gmail.com */}
-        {canEditManagementLocks && (
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-2 shadow-2xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setDirectoryViewMode('projects')}
-                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                  directoryViewMode === 'projects'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <FolderOpen className="w-4 h-4" />
-                <span>Projects Directory ({suites.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDirectoryViewMode('timeline')}
-                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                  directoryViewMode === 'timeline'
-                    ? 'bg-slate-900 text-amber-300 shadow-xs'
-                    : 'text-slate-700 bg-amber-50/70 hover:bg-amber-100 border border-amber-200'
-                }`}
-              >
-                {isTimelineUnlocked ? (
-                  <CalendarClock className="w-4 h-4" />
-                ) : (
-                  <Lock className="w-3.5 h-3.5" />
-                )}
-                <span>Timeline Control (Private)</span>
-              </button>
-            </div>
-            <span className="text-[11px] text-slate-500 px-2 hidden sm:inline">
-              Private tab visible strictly to <strong className="font-mono text-slate-700">{MANAGEMENT_ADMIN_EMAIL}</strong>
-            </span>
+        {/* Top Mode Switcher — Available to all approved team members & Admin */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-2 shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDirectoryViewMode('projects')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                directoryViewMode === 'projects'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <FolderOpen className="w-4 h-4" />
+              <span>Projects Directory ({suites.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDirectoryViewMode('timeline')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                directoryViewMode === 'timeline'
+                  ? 'bg-slate-900 text-amber-300 shadow-xs'
+                  : 'text-slate-700 bg-amber-50/70 hover:bg-amber-100 border border-amber-200'
+              }`}
+            >
+              <CalendarClock className="w-4 h-4" />
+              <span>Project Timeline</span>
+            </button>
           </div>
-        )}
+          <span className="text-[11px] text-slate-500 px-2 hidden sm:inline">
+            {canEditManagementLocks || currentUser.isAdmin ? (
+              <>
+                Admin Access · Full Timeline Control (<strong className="font-mono text-slate-700">{currentUser.email || MANAGEMENT_ADMIN_EMAIL}</strong>)
+              </>
+            ) : (
+              <>Team Access · View all timelines, edit your own project milestone dates</>
+            )}
+          </span>
+        </div>
 
-        {canEditManagementLocks && directoryViewMode === 'timeline' ? (
+        {directoryViewMode === 'timeline' ? (
           <PrivateTimelineTab
             suites={suites}
             settings={settings}
             currentUser={currentUser}
-            isUnlocked={isTimelineUnlocked}
-            onUnlock={() => setIsTimelineUnlocked(true)}
-            onLock={() => setIsTimelineUnlocked(false)}
             onOpenSuite={(suiteId) => {
               setActiveSuiteId(suiteId);
               setActiveTab('contract');
@@ -1661,54 +1663,93 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
         {/* ============================================================ */}
         {/* TAB 1: MAIN CONTRACT EDITOR                                  */}
         {/* ============================================================ */}
-        <fieldset disabled={isActiveSuiteReadOnly} className="contents">
         {activeTab === 'contract' && (
           <div className="p-5 sm:p-6 space-y-6">
-            {/* Section A: Header & Client Info */}
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Contract Reference &amp; Client Details</h3>
-                  <p className="text-xs text-slate-500">
-                    Auto-populated from linked quotation and customer profile — all fields editable
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={c.status || 'Draft'}
-                    onChange={(e) => updateContract({ status: e.target.value as DocumentStatus })}
-                    title="Contract Signing Status"
-                    className="px-2.5 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer"
-                  >
-                    <option value="Draft">Status: Draft</option>
-                    <option value="Sent">Status: Sent to Client</option>
-                    <option value="Signed">Status: Signed</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => onPrintDocument(activeSuite, { type: 'contract' })}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    Generate &amp; Print Contract
-                  </button>
-                </div>
+            {/* Section A Header & Print Action (always enabled even in View-Only mode) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Contract Reference &amp; Client Details</h3>
+                <p className="text-xs text-slate-500">
+                  Auto-populated from linked quotation and customer profile — all fields editable
+                </p>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={c.status || 'Draft'}
+                  disabled={isActiveSuiteReadOnly}
+                  onChange={(e) => updateContract({ status: e.target.value as DocumentStatus })}
+                  title="Contract Signing Status"
+                  className="px-2.5 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <option value="Draft">Status: Draft</option>
+                  <option value="Sent">Status: Sent to Client</option>
+                  <option value="Signed">Status: Signed</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onPrintDocument(activeSuite, { type: 'contract' })}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Generate &amp; Print Contract
+                </button>
+              </div>
+            </div>
 
+            <fieldset disabled={isActiveSuiteReadOnly} className="contents">
+            {/* Section A: Client Info */}
+            <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
-                  <label className="text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                    {!canEditManagementLocks && <Lock className="w-3 h-3 text-slate-400" />}
-                    <span>Contract No.</span>
-                  </label>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
+                      {isContractNoUnlocked && !isActiveSuiteReadOnly ? (
+                        <Unlock className="w-3 h-3 text-emerald-600" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-slate-400" />
+                      )}
+                      <span>Contract No.</span>
+                    </label>
+                    {!isActiveSuiteReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => setIsContractNoUnlocked((prev) => !prev)}
+                        title={isContractNoUnlocked ? 'Lock contract number' : 'Unlock to edit contract number'}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold rounded border transition-colors cursor-pointer ${
+                          isContractNoUnlocked
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                            : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isContractNoUnlocked ? (
+                          <>
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Lock</span>
+                          </>
+                        ) : (
+                          <>
+                            <Unlock className="w-2.5 h-2.5" />
+                            <span>Unlock</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="text"
-                    disabled={!canEditManagementLocks || isActiveSuiteReadOnly}
+                    disabled={isActiveSuiteReadOnly || !isContractNoUnlocked}
                     value={c.contractNo}
                     onChange={(e) => {
-                      if (!canEditManagementLocks) return;
+                      if (isActiveSuiteReadOnly || !isContractNoUnlocked) return;
                       updateContract({ contractNo: e.target.value });
                     }}
+                    title={
+                      isActiveSuiteReadOnly
+                        ? 'View-only contract'
+                        : isContractNoUnlocked
+                          ? 'Editable — click Lock when finished'
+                          : 'Locked — click Unlock to edit contract number'
+                    }
                     className="w-full px-3 py-2 text-xs font-mono font-bold bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-blue-600 disabled:opacity-75 disabled:cursor-not-allowed"
                   />
                 </div>
@@ -2283,6 +2324,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 </div>
               </div>
             </div>
+            </fieldset>
           </div>
         )}
 
@@ -2310,8 +2352,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 ))}
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddSampleSheet}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   New Sample Confirmation
@@ -2322,6 +2365,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={currentSample.status || 'Draft'}
+                    disabled={isActiveSuiteReadOnly}
                     onChange={(e) =>
                       updateSample(currentSample.id, (s) => ({
                         ...s,
@@ -2329,7 +2373,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                       }))
                     }
                     title="Sample Confirmation Status"
-                    className="px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <option value="Draft">Draft</option>
                     <option value="Sent">Sent</option>
@@ -2337,16 +2381,18 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                   </select>
                   <button
                     type="button"
+                    disabled={isActiveSuiteReadOnly}
                     onClick={() => handleDuplicateSampleSheet(currentSample)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     Duplicate
                   </button>
                   <button
                     type="button"
+                    disabled={isActiveSuiteReadOnly}
                     onClick={() => handleDeleteSampleSheet(currentSample.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete
@@ -2371,14 +2417,16 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 </p>
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddSampleSheet}
-                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
                   Create Sample Confirmation S-001
                 </button>
               </div>
             ) : (
+              <fieldset disabled={isActiveSuiteReadOnly} className="contents">
               <div className="space-y-5">
                 {/* Header metadata */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -2703,6 +2751,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                   </div>
                 </div>
               </div>
+              </fieldset>
             )}
           </div>
         )}
@@ -2733,8 +2782,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 })}
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddVo}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   New Variation Order
@@ -2745,8 +2795,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={isActiveSuiteReadOnly}
                     onClick={() => handleDeleteVo(currentVo.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete
@@ -2771,8 +2822,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 </p>
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddVo}
-                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
                   Create Variation Order VO-001
@@ -2783,6 +2835,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 const voCalc = calculateVoTotals(currentVo);
                 const exceedsCeiling = voCalc.totalInclVat > c.terms.voScopeCeiling;
                 return (
+                  <fieldset disabled={isActiveSuiteReadOnly} className="contents">
                   <div className="space-y-5">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                       <div>
@@ -3096,6 +3149,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                       </div>
                     </div>
                   </div>
+                  </fieldset>
                 );
               })()
             )}
@@ -3125,8 +3179,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 ))}
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddFc}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   New Finish Certificate
@@ -3137,6 +3192,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={currentFc.status || 'Draft'}
+                    disabled={isActiveSuiteReadOnly}
                     onChange={(e) =>
                       updateFc(currentFc.id, (f) => ({
                         ...f,
@@ -3144,7 +3200,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                       }))
                     }
                     title="Finish Certificate Status"
-                    className="px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <option value="Draft">Draft</option>
                     <option value="Sent">Sent</option>
@@ -3152,8 +3208,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                   </select>
                   <button
                     type="button"
+                    disabled={isActiveSuiteReadOnly}
                     onClick={() => handleDeleteFc(currentFc.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete
@@ -3175,14 +3232,16 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 <p className="text-sm font-bold text-slate-800">No Finish Certificate created yet</p>
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddFc}
-                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
                   Create Finish Certificate FC-001
                 </button>
               </div>
             ) : (
+              <fieldset disabled={isActiveSuiteReadOnly} className="contents">
               <div className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
@@ -3664,6 +3723,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                   </div>
                 </div>
               </div>
+              </fieldset>
             )}
           </div>
         )}
@@ -3695,8 +3755,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 })}
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddProgressReport}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-cyan-800 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-cyan-800 bg-cyan-50 hover:bg-cyan-100 border border-cyan-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   New Progress Report
@@ -3707,8 +3768,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={isActiveSuiteReadOnly}
                     onClick={() => handleDeleteProgressReport(currentProgress.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Delete
@@ -3736,8 +3798,9 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                 </p>
                 <button
                   type="button"
+                  disabled={isActiveSuiteReadOnly}
                   onClick={handleAddProgressReport}
-                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-cyan-700 hover:bg-cyan-800 rounded-lg cursor-pointer"
+                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-cyan-700 hover:bg-cyan-800 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
                   Create Progress Report PR-001
@@ -3747,6 +3810,7 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
               (() => {
                 const overallPct = calculateProgressionOverallPct(currentProgress.rows);
                 return (
+                  <fieldset disabled={isActiveSuiteReadOnly} className="contents">
                   <div className="space-y-5">
                     {/* Auto-Calculated Overall Progress Banner */}
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -4259,12 +4323,12 @@ export const DocumentSuiteView: React.FC<DocumentSuiteViewProps> = ({
                       )}
                     </div>
                   </div>
+                  </fieldset>
                 );
               })()
             )}
           </div>
         )}
-        </fieldset>
       </div>
       </div>
 

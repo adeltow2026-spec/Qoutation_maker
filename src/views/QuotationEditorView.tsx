@@ -60,8 +60,11 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
+  Unlock,
   Eye,
   Copy,
+  Save,
+  Loader2,
 } from 'lucide-react';
 
 export const DEFAULT_COMMERCIAL_CLAUSE =
@@ -77,7 +80,7 @@ interface QuotationEditorViewProps {
   isAdmin?: boolean;
   isReadOnly?: boolean;
   onOpenUserModal?: () => void;
-  onAutoSaveQuotation: (quote: Quotation) => void;
+  onAutoSaveQuotation: (quote: Quotation, showSuccessToast?: boolean) => Promise<boolean> | Promise<void> | void;
   onDuplicateQuote?: (quote: Quotation) => void;
   onReset: () => void;
   onOpenCustomerModal: () => void;
@@ -142,6 +145,9 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
   const [quote, setQuote] = useState<Quotation>(() => resolveQuoteDefaults(initialQuotation));
   const [activeTab, setActiveTab] = useState<'internal' | 'client'>('internal');
   const [showCustomTerms, setShowCustomTerms] = useState(false);
+  const [isQuoteNoUnlocked, setIsQuoteNoUnlocked] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   
   // Salesperson state
   const defaultSalesPerson =
@@ -172,6 +178,8 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
       activeQuoteIdRef.current = incomingId;
       lastRemoteUpdatedAtRef.current = incomingUpdatedAt;
       hasLocalEditsRef.current = false;
+      setIsQuoteNoUnlocked(false);
+      setJustSaved(false);
       setQuote(resolveQuoteDefaults(initialQuotation));
       return;
     }
@@ -534,12 +542,30 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
     return () => clearTimeout(timer);
   }, [quote, salesPersonMode, salesPersonCustom, overheadPct, markupPct, isReadOnly]);
 
+  const handleManualSave = async () => {
+    if (isReadOnly || isSaving) return;
+    setIsSaving(true);
+    setJustSaved(false);
+    const payload = getCurrentQuotationPayload();
+    lastRemoteUpdatedAtRef.current = payload.updatedAt;
+    hasLocalEditsRef.current = false;
+    try {
+      const ok = await onAutoSaveQuotation(payload, true);
+      if (ok !== false) {
+        setJustSaved(true);
+        setTimeout(() => setJustSaved(false), 2500);
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handlePrint = () => {
     const payload = getCurrentQuotationPayload();
     if (!isReadOnly && hasLocalEditsRef.current) {
       lastRemoteUpdatedAtRef.current = payload.updatedAt;
       hasLocalEditsRef.current = false;
-      onAutoSaveQuotation(payload);
+      void onAutoSaveQuotation(payload, false);
     }
     onPrintQuote(payload);
   };
@@ -597,7 +623,11 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
 
           <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 bg-blue-50/70 px-3 py-1.5 rounded-xl border border-blue-200">
             <label htmlFor="quotation-number-input" className="text-xs font-bold text-blue-950 flex items-center gap-1 shrink-0">
-              {!isAdmin && <Lock className="w-3 h-3 text-blue-700" />}
+              {isQuoteNoUnlocked && !isReadOnly ? (
+                <Unlock className="w-3 h-3 text-emerald-700" />
+              ) : (
+                <Lock className="w-3 h-3 text-blue-700" />
+              )}
               <span>Quotation No:</span>
             </label>
             <div className="flex items-center gap-1.5">
@@ -605,27 +635,54 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                 id="quotation-number-input"
                 type="text"
                 value={quote.quoteNo}
-                disabled={!isAdmin || isReadOnly}
+                disabled={isReadOnly || !isQuoteNoUnlocked}
                 onChange={(e) => {
-                  if (!isAdmin || isReadOnly) return;
+                  if (isReadOnly || !isQuoteNoUnlocked) return;
                   markLocalEdit();
                   setQuote({ ...quote, quoteNo: e.target.value });
                 }}
                 placeholder="e.g. QT-2026-00045"
                 className="px-2.5 py-1 text-xs sm:text-sm font-mono font-extrabold text-blue-900 bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-600 shadow-2xs min-w-[150px] sm:min-w-[170px] disabled:bg-blue-50/60 disabled:text-blue-950 disabled:cursor-not-allowed"
                 title={
-                  isAdmin
-                    ? 'Click to edit quotation reference number'
-                    : 'Locked to the creator who generated this quotation'
+                  isReadOnly
+                    ? 'View-only quotation'
+                    : isQuoteNoUnlocked
+                      ? 'Editable — click Lock when finished'
+                      : 'Locked — click Unlock to edit quotation number'
                 }
               />
-              {isAdmin && !isReadOnly && (
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setIsQuoteNoUnlocked((prev) => !prev)}
+                  title={isQuoteNoUnlocked ? 'Lock quotation number' : 'Unlock to edit quotation number'}
+                  className={`px-2 py-1 text-[11px] font-bold rounded-lg border flex items-center gap-1 transition-colors cursor-pointer ${
+                    isQuoteNoUnlocked
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                      : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                  }`}
+                >
+                  {isQuoteNoUnlocked ? (
+                    <>
+                      <Lock className="w-3 h-3" />
+                      <span>Lock</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock className="w-3 h-3" />
+                      <span>Unlock</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {!isReadOnly && isQuoteNoUnlocked && (
                 <button
                   type="button"
                   onClick={() => {
                     markLocalEdit();
                     const seq = Math.floor(1000 + Math.random() * 9000);
-                    const prefix = settings.quotePrefix || 'QT';
+                    const activeUser = users.find((u) => u.id === currentUserId);
+                    const prefix = (activeUser?.quotePrefix || settings.quotePrefix || 'QT').trim();
                     const generated = `${prefix}-${new Date().getFullYear()}-${String(seq).padStart(5, '0')}`;
                     setQuote({ ...quote, quoteNo: generated });
                   }}
@@ -1054,28 +1111,38 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                             {formatMoney(suggestedPrice)}
                           </td>
                           <td className="py-3.5 px-4">
-                            <input
-                              type="number"
-                              dir="ltr"
-                              min="0"
-                              step="0.01"
-                              disabled={isReadOnly}
-                              value={
+                            {(() => {
+                              const effectivePrice =
                                 scope.clientPrice !== null && scope.clientPrice !== undefined
                                   ? scope.clientPrice
-                                  : Number(suggestedPrice.toFixed(2))
-                              }
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                handleUpdateScopeField(
-                                  scopeIndex,
-                                  'clientPrice',
-                                  val === '' ? null : Math.max(0, parseFloat(val) || 0)
-                                );
-                              }}
-                              placeholder={formatMoney(suggestedPrice)}
-                              className="w-full px-3 py-1.5 text-xs font-mono font-bold text-left text-emerald-700 bg-emerald-50/50 border border-emerald-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 shadow-2xs disabled:opacity-75 disabled:cursor-not-allowed"
-                            />
+                                  : Number(suggestedPrice.toFixed(2));
+                              return (
+                                <input
+                                  type="number"
+                                  dir="ltr"
+                                  min="0"
+                                  step="0.01"
+                                  disabled={isReadOnly}
+                                  value={effectivePrice === 0 ? '' : effectivePrice}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    if (raw === '') {
+                                      handleUpdateScopeField(scopeIndex, 'clientPrice', null);
+                                      return;
+                                    }
+                                    const parsed = parseFloat(raw);
+                                    handleUpdateScopeField(
+                                      scopeIndex,
+                                      'clientPrice',
+                                      Number.isFinite(parsed) ? Math.max(0, parsed) : 0
+                                    );
+                                  }}
+                                  placeholder={formatMoney(suggestedPrice)}
+                                  className="w-full px-3 py-1.5 text-xs font-mono font-bold text-left text-emerald-700 bg-emerald-50/50 border border-emerald-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 shadow-2xs disabled:opacity-75 disabled:cursor-not-allowed"
+                                />
+                              );
+                            })()}
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900 text-sm">
                             {formatMoney(lineTotal)}
@@ -1101,14 +1168,37 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handlePrint}
-                  className="px-5 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Preview &amp; Print Quotation</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => void handleManualSave()}
+                      disabled={isSaving}
+                      className={`px-4 py-2.5 text-xs font-bold rounded-lg flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-70 ${
+                        justSaved
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-blue-600 hover:bg-blue-700 text-white'
+                      }`}
+                    >
+                      {isSaving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : justSaved ? (
+                        <Check className="w-4 h-4" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>{isSaving ? 'Saving...' : justSaved ? 'Saved' : 'Save Quotation'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handlePrint}
+                    className="px-5 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Preview &amp; Print Quotation</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -1597,7 +1687,28 @@ export const QuotationEditorView: React.FC<QuotationEditorViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={() => void handleManualSave()}
+              disabled={isSaving}
+              className={`px-4 py-2 text-xs font-bold rounded-lg shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-70 ${
+                justSaved
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }`}
+            >
+              {isSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : justSaved ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              {isSaving ? 'Saving...' : justSaved ? 'Saved' : 'Save Quotation'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handlePrint}

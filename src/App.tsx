@@ -709,8 +709,8 @@ export default function App() {
   }, [rawQuotes]);
 
   const handleAutoSaveQuotation = useCallback(
-    async (quoteToSave: Quotation) => {
-      if (!firebaseUser || !isApproved) return;
+    async (quoteToSave: Quotation, showSuccessToast = false): Promise<boolean> => {
+      if (!firebaseUser || !isApproved) return false;
 
       // Enforce View-Only on teammates' quotations for non-admins
       if (
@@ -718,7 +718,7 @@ export default function App() {
         quoteToSave.ownerUid &&
         quoteToSave.ownerUid !== firebaseUser.uid
       ) {
-        return;
+        return false;
       }
 
       const isBrandNew = !knownSavedQuoteIdsRef.current.has(quoteToSave.id);
@@ -740,11 +740,20 @@ export default function App() {
         );
         if (isBrandNew) {
           knownSavedQuoteIdsRef.current.add(stamped.id);
-          await incrementCloudCounter('nextQuote', counters.nextQuote + 1);
+          try {
+            await incrementCloudCounter('nextQuote', counters.nextQuote + 1);
+          } catch (counterErr) {
+            console.warn('Non-fatal nextQuote counter increment skipped:', counterErr);
+          }
         }
+        if (showSuccessToast) {
+          addToast('success', 'Quotation Saved', `${stamped.quoteNo} synced to Cloud Firestore.`);
+        }
+        return true;
       } catch (err) {
         console.error('Auto-save quotation failed:', err);
         addToast('error', 'Sync Error', 'Could not save quotation changes to cloud.');
+        return false;
       }
     },
     [firebaseUser, isApproved, isAdmin, currentUser.name, counters.nextQuote, addToast]
@@ -1073,7 +1082,11 @@ export default function App() {
             isAdmin
           );
           if (isNew) {
-            await incrementCloudCounter('nextContract', counters.nextContract + 1);
+            try {
+              await incrementCloudCounter('nextContract', counters.nextContract + 1);
+            } catch (counterErr) {
+              console.warn('Non-fatal nextContract counter increment skipped:', counterErr);
+            }
           }
         } catch (err) {
           console.error('Save document suite failed:', err);

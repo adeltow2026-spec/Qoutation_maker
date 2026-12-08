@@ -541,10 +541,9 @@ service cloud.firestore {
             existing().ownerUid == request.auth.uid &&
             incoming().ownerUid == existing().ownerUid &&
             incoming().ownerEmail == existing().ownerEmail &&
-            incoming().quoteNo == existing().quoteNo &&
             incoming().salesPerson == existing().salesPerson &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'customerId', 'customerName', 'customerPhone', 'customerContactPerson',
+              'quoteNo', 'customerId', 'customerName', 'customerPhone', 'customerContactPerson',
               'project', 'address', 'date', 'validUntil',
               'currency', 'notes', 'paymentTerms', 'completionTerms', 'terms',
               'templatePhotoUrl', 'templatePhotoCaption', 'scopes',
@@ -577,7 +576,6 @@ service cloud.firestore {
             incoming().ownerUid == existing().ownerUid &&
             incoming().ownerEmail == existing().ownerEmail &&
             incoming().createdBy == existing().createdBy &&
-            incoming().contract.contractNo == existing().contract.contractNo &&
             contractLockedTermsUnchanged() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'linkedQuotationId', 'linkedQuotationIds', 'projectTitle', 'updatedAt',

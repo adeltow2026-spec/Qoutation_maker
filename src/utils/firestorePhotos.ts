@@ -1,8 +1,9 @@
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db, WORKSPACE_ID, OperationType, handleFirestoreError } from '../firebase';
 import { ProjectDocumentSuite, Quotation } from '../types';
 
 export const PHOTO_REF_PREFIX = 'photo://';
+export type PhotoLookup = Map<string, string> | Record<string, string>;
 const MAX_PHOTO_DATA_URL_LENGTH = 880_000;
 
 // Fast deterministic hash so uploading the same photo twice reuses the same /photos/{photoId}
@@ -87,7 +88,14 @@ export async function uploadPhotoIfNeeded(
   const path = `photos/${photoId}`;
 
   try {
-    await setDoc(doc(db, 'photos', photoId), {
+    const photoRef = doc(db, 'photos', photoId);
+    const existing = await getDoc(photoRef);
+    if (existing.exists()) {
+      registerCachedPhoto(photoId, safeDataUrl);
+      return `${PHOTO_REF_PREFIX}${photoId}`;
+    }
+
+    await setDoc(photoRef, {
       id: photoId,
       workspaceId: WORKSPACE_ID,
       ownerUid,
@@ -105,12 +113,18 @@ export async function uploadPhotoIfNeeded(
 
 export function resolvePhotoUrl(
   url: string | undefined | null,
-  photoMap: Map<string, string>
+  photoMap?: PhotoLookup | null
 ): string {
   if (!url) return '';
   if (!url.startsWith(PHOTO_REF_PREFIX)) return url;
   const photoId = url.slice(PHOTO_REF_PREFIX.length);
-  return photoMap.get(photoId) || localPhotoDataById.get(photoId) || '';
+  const fromMap =
+    photoMap instanceof Map
+      ? photoMap.get(photoId)
+      : photoMap && typeof photoMap === 'object'
+        ? photoMap[photoId]
+        : undefined;
+  return fromMap || localPhotoDataById.get(photoId) || '';
 }
 
 export async function extractPhotosFromQuotation(
@@ -146,7 +160,7 @@ export async function extractPhotosFromQuotation(
 
 export function hydrateQuotationPhotos(
   quote: Quotation,
-  photoMap: Map<string, string>
+  photoMap?: PhotoLookup | null
 ): Quotation {
   return {
     ...quote,
@@ -220,7 +234,7 @@ export async function extractPhotosFromDocumentSuite(
 
 export function hydrateDocumentSuitePhotos(
   suite: ProjectDocumentSuite,
-  photoMap: Map<string, string>
+  photoMap?: PhotoLookup | null
 ): ProjectDocumentSuite {
   return {
     ...suite,

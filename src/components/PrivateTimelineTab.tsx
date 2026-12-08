@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
-import { auth } from '../firebase';
 import { CompanySettings, ProjectDocumentSuite, UserProfile } from '../types';
 import {
-  MANAGEMENT_ADMIN_EMAIL,
   ProjectTimelineStatus,
   calculateProjectTimeline,
   canEditLockedContractTerms,
@@ -16,14 +13,10 @@ import {
   Clock,
   Download,
   ExternalLink,
-  Eye,
-  EyeOff,
   Loader2,
-  Lock,
   Printer,
   Search,
   ShieldCheck,
-  Unlock,
   X,
 } from 'lucide-react';
 import html2pdf from 'html2pdf.js';
@@ -32,9 +25,6 @@ interface PrivateTimelineTabProps {
   suites: ProjectDocumentSuite[];
   settings: CompanySettings;
   currentUser: UserProfile;
-  isUnlocked: boolean;
-  onUnlock: () => void;
-  onLock: () => void;
   onOpenSuite: (suiteId: string) => void;
   onUpdateSuiteDates: (
     suiteId: string,
@@ -57,56 +47,16 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
   suites,
   settings,
   currentUser,
-  isUnlocked,
-  onUnlock,
-  onLock,
   onOpenSuite,
   onUpdateSuiteDates,
 }) => {
-  const isAuthorizedEmail = canEditLockedContractTerms(currentUser);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [verifying, setVerifying] = useState(false);
+  const isAdminUser = canEditLockedContractTerms(currentUser) || Boolean(currentUser.isAdmin);
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | ProjectTimelineStatus>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [printFeedback, setPrintFeedback] = useState<string | null>(null);
-
-  // Hard security guard: strictly invisible & inaccessible for any email other than adel.tow.2026@gmail.com
-  if (!isAuthorizedEmail) {
-    return null;
-  }
-
-  const handleVerifyPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!passwordInput.trim()) return;
-    setVerifying(true);
-    setAuthError(null);
-
-    try {
-      const fbUser = auth.currentUser;
-      const hasPasswordProvider = Boolean(
-        fbUser?.providerData?.some((p) => p.providerId === 'password')
-      );
-
-      if (!fbUser || !fbUser.email || !hasPasswordProvider) {
-        setAuthError('Please sign in with your Email & Password management account to unlock this timeline.');
-        return;
-      }
-
-      const cred = EmailAuthProvider.credential(fbUser.email, passwordInput);
-      await reauthenticateWithCredential(fbUser, cred);
-      setPasswordInput('');
-      onUnlock();
-    } catch {
-      setAuthError('Incorrect account password. Please enter your management account password.');
-    } finally {
-      setVerifying(false);
-    }
-  };
 
   const holidayDates = useMemo(() => resolveHolidayDates(settings), [settings]);
 
@@ -288,75 +238,11 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
     }
   };
 
-  // PASSWORD LOCK GATE
-  if (!isUnlocked) {
-    return (
-      <div className="bg-white rounded-xl border border-slate-200 p-8 sm:p-12 flex items-center justify-center">
-        <div className="w-full max-w-md space-y-5">
-          <div className="text-center space-y-2">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-900 text-amber-300 flex items-center justify-center shadow-md border border-slate-700">
-              <Lock className="w-7 h-7" />
-            </div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Management Timeline Control
-            </h2>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              This private executive timeline extract is restricted exclusively to{' '}
-              <span className="font-mono font-bold text-slate-800">{MANAGEMENT_ADMIN_EMAIL}</span>.
-              Enter your account password to unlock the full cross-project schedule table.
-            </p>
-          </div>
-
-          <form onSubmit={handleVerifyPassword} className="space-y-4">
-            {authError && (
-              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{authError}</span>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Management Account Password
-              </label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  autoFocus
-                  value={passwordInput}
-                  onChange={(e) => {
-                    setPasswordInput(e.target.value);
-                    if (authError) setAuthError(null);
-                  }}
-                  placeholder="Enter your account password..."
-                  className="w-full pl-9 pr-10 py-2.5 text-xs font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-                />
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="p-1 text-slate-400 hover:text-slate-700 absolute right-2.5 top-2 cursor-pointer"
-                  title={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={!passwordInput.trim() || verifying}
-              className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Unlock className="w-4 h-4 text-amber-300" />
-              <span>{verifying ? 'Verifying...' : 'Unlock Private Timeline Table'}</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
+  const canEditSuiteDates = (suite: ProjectDocumentSuite): boolean =>
+    isAdminUser ||
+    !suite.ownerUid ||
+    suite.ownerUid === currentUser.id ||
+    suite.ownerUid === currentUser.uid;
 
   const getStatusBadge = (status: ProjectTimelineStatus, daysRemaining: number | null, actualDate: string) => {
     if (status === 'Completed') {
@@ -405,7 +291,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Executive Confidential Banner */}
+      {/* Timeline Control Banner */}
       <div className="bg-slate-900 text-white rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border border-slate-800">
         <div className="flex items-start gap-3">
           <div className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-400/30 text-amber-300 shrink-0">
@@ -414,10 +300,10 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm sm:text-base font-extrabold tracking-tight">
-                Management Timeline Control — Full Project Extract
+                Project Timeline Control — Full Schedule Extract
               </h2>
               <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-500/20 text-amber-300 border border-amber-400/30">
-                Private · {MANAGEMENT_ADMIN_EMAIL}
+                {isAdminUser ? 'Admin · Full Edit' : 'Team · Own Projects Editable'}
               </span>
             </div>
             <p className="text-[11px] text-slate-300 mt-1">
@@ -447,15 +333,6 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
           >
             <Printer className="w-3.5 h-3.5" />
             Print / PDF Table
-          </button>
-          <button
-            type="button"
-            onClick={onLock}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors cursor-pointer"
-            title="Re-lock this private timeline tab with password"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            Lock Tab
           </button>
         </div>
       </div>
@@ -557,6 +434,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
                 filteredRows.map(({ suite, timeline }) => {
                   const minTarget = timeline.revisedMinCompletionDate || timeline.autoMinCompletionDate;
                   const maxTarget = timeline.effectiveTargetDate;
+                  const rowEditable = canEditSuiteDates(suite);
                   return (
                     <tr key={suite.id} className="hover:bg-slate-50/80 align-top">
                       <td className="py-3 px-3.5">
@@ -578,24 +456,36 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
                       <td className="py-3 px-2.5">
                         <input
                           type="date"
+                          disabled={!rowEditable}
                           value={timeline.stage1ClearedDate}
-                          onChange={(e) =>
-                            onUpdateSuiteDates(suite.id, { stage1ClearedDate: e.target.value })
+                          onChange={(e) => {
+                            if (!rowEditable) return;
+                            onUpdateSuiteDates(suite.id, { stage1ClearedDate: e.target.value });
+                          }}
+                          title={
+                            rowEditable
+                              ? 'Edit Stage 1 Advance Cleared Date (Clause 6.1a)'
+                              : 'View-only (created by another team member)'
                           }
-                          title="Edit Stage 1 Advance Cleared Date (Clause 6.1a)"
-                          className="px-2 py-1 text-[11px] bg-slate-50 hover:bg-white border border-slate-200 rounded focus:bg-white focus:border-blue-600 focus:outline-none w-[126px]"
+                          className="px-2 py-1 text-[11px] bg-slate-50 hover:bg-white border border-slate-200 rounded focus:bg-white focus:border-blue-600 focus:outline-none w-[126px] disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-slate-50"
                         />
                       </td>
 
                       <td className="py-3 px-2.5">
                         <input
                           type="date"
+                          disabled={!rowEditable}
                           value={timeline.shopDrawingApprovedDate}
-                          onChange={(e) =>
-                            onUpdateSuiteDates(suite.id, { shopDrawingApprovedDate: e.target.value })
+                          onChange={(e) => {
+                            if (!rowEditable) return;
+                            onUpdateSuiteDates(suite.id, { shopDrawingApprovedDate: e.target.value });
+                          }}
+                          title={
+                            rowEditable
+                              ? 'Edit Final Shop Drawings Approved Date (Clause 6.1b)'
+                              : 'View-only (created by another team member)'
                           }
-                          title="Edit Final Shop Drawings Approved Date (Clause 6.1b)"
-                          className="px-2 py-1 text-[11px] bg-slate-50 hover:bg-white border border-slate-200 rounded focus:bg-white focus:border-blue-600 focus:outline-none w-[126px]"
+                          className="px-2 py-1 text-[11px] bg-slate-50 hover:bg-white border border-slate-200 rounded focus:bg-white focus:border-blue-600 focus:outline-none w-[126px] disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-slate-50"
                         />
                       </td>
 
@@ -718,10 +608,10 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-bold">
-                  Management Project Timeline Extract — Print &amp; PDF Preview (A4 Landscape)
+                  Project Timeline Extract — Print &amp; PDF Preview (A4 Landscape)
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  {filteredRows.length} project(s) · Confidential ({MANAGEMENT_ADMIN_EMAIL})
+                  {filteredRows.length} project(s) · Prepared by {currentUser.name}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -788,10 +678,10 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
               >
                 <div>
                   <div style={{ fontSize: '13.5pt', fontWeight: 700, color: '#3e2723' }}>
-                    {(settings.name || 'Touch Of Wood Decoration Works LLC').toUpperCase()} — MANAGEMENT TIMELINE EXTRACT
+                    {(settings.name || 'Touch Of Wood Decoration Works LLC').toUpperCase()} — PROJECT TIMELINE EXTRACT
                   </div>
                   <div style={{ fontSize: '8.5pt', color: '#4b5563', fontStyle: 'italic', marginTop: '2px' }}>
-                    DocuSuit v2.2 · Confidential ({MANAGEMENT_ADMIN_EMAIL}) · Mon–Sat Working Days ({holidayDates.length} UAE public holidays excluded)
+                    DocuSuit v2.2 · Prepared by {currentUser.name} · Mon–Sat Working Days ({holidayDates.length} UAE public holidays excluded)
                   </div>
                 </div>
                 <div style={{ fontSize: '8.5pt', color: '#374151', textAlign: 'right' }}>
