@@ -1106,10 +1106,16 @@ export const PrintContractDocument: React.FC<{
           (billed at the Contractor&apos;s standard design rates or as itemized herein), alongside all
           gross-valued workshop fabrication completed, labor hours expended, non-recoverable materials
           purchased, and custom items ordered; (c) custom-manufactured joinery, specialized hardware, and
-          specially ordered raw materials are strictly non-refundable and non-returnable; and (d) any balance
-          owed to the Contractor exceeding amounts already paid by the Client shall be settled in full within{' '}
-          <strong>{formatNumberWord(t.cancellationSettlementDays)}</strong> calendar days of issuing the final
-          settlement statement.
+          specially ordered raw materials are strictly non-refundable and non-returnable; and (d){' '}
+          <strong>Final Settlement &amp; Refund Timeline:</strong> Within ten (10) working days of the
+          effective date of cancellation or termination, the Contractor shall issue an itemized Final
+          Settlement Statement detailing all applicable deductions under (a) and (b) against total amounts
+          paid by the Client. Any net balance owed by the Client to the Contractor shall be paid in full
+          within thirty (30) calendar days of the statement&apos;s issuance; conversely, if the Client&rsquo;s
+          advance payments exceed the total applicable deductions, the Contractor shall refund the net
+          refundable surplus to the Client&rsquo;s designated bank account within thirty (30) calendar days of
+          the statement&apos;s issuance (or receipt of the Client&rsquo;s verified bank details, whichever is
+          later).
         </p>
 
         <ClauseHeading number={13} title="LIMITATION OF LIABILITY" />

@@ -239,7 +239,7 @@ export const UserModal: React.FC<UserModalProps> = ({
 
   const handleCopyCredentials = async () => {
     if (!createdCredentials) return;
-    const text = `DocuSuit v2.41 Staff Login\nName: ${createdCredentials.name}\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}\nQuotation Prefix: ${createdCredentials.quotePrefix}`;
+    const text = `DocuSuit v2.42 Staff Login\nName: ${createdCredentials.name}\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}\nQuotation Prefix: ${createdCredentials.quotePrefix}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);

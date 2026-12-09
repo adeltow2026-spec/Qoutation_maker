@@ -45,7 +45,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   Unable to complete cloud operation
                 </h2>
                 <p className="text-xs text-slate-500">
-                  DocuSuit v2.41 caught an error while syncing with Cloud Firestore.
+                  DocuSuit v2.42 caught an error while syncing with Cloud Firestore.
                 </p>
               </div>
             </div>

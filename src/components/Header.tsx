@@ -23,7 +23,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const titles: Record<PageId, { title: string; subtitle: string }> = {
     dashboard: {
-      title: 'DocuSuit v2.41 Overview & Analytics',
+      title: 'DocuSuit v2.42 Overview & Analytics',
       subtitle: 'Monitor quotations, active contracts, document suites, and sales activity',
     },
     new: {
@@ -35,7 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
       subtitle: 'Manage saved quotations, print client letterheads, or duplicate orders',
     },
     documents: {
-      title: 'DocuSuit v2.41 — Project Document Suite',
+      title: 'DocuSuit v2.42 — Project Document Suite',
       subtitle: 'Generate Contracts, Sample Confirmations, Variation Orders, Finish Certificates & Project Progression',
     },
     customers: {

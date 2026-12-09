@@ -204,7 +204,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
       <html>
         <head>
           <meta charset="utf-8" />
-          <title>Management Timeline Control — DocuSuit v2.41</title>
+          <title>Management Timeline Control — DocuSuit v2.42</title>
           <style>
             @page { size: A4 landscape; margin: 10mm; }
             body { font-family: 'Candara', 'Calibri', 'Segoe UI', Arial, sans-serif; color: #111; margin: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -682,7 +682,7 @@ export const PrivateTimelineTab: React.FC<PrivateTimelineTabProps> = ({
                     {(settings.name || 'Touch Of Wood Decoration Works LLC').toUpperCase()} — PROJECT TIMELINE EXTRACT
                   </div>
                   <div style={{ fontSize: '8.5pt', color: '#4b5563', fontStyle: 'italic', marginTop: '2px' }}>
-                    DocuSuit v2.41 · Prepared by {currentUser.name} · Mon–Sat Working Days ({holidayDates.length} UAE public holidays excluded)
+                    DocuSuit v2.42 · Prepared by {currentUser.name} · Mon–Sat Working Days ({holidayDates.length} UAE public holidays excluded)
                   </div>
                 </div>
                 <div style={{ fontSize: '8.5pt', color: '#374151', textAlign: 'right' }}>
